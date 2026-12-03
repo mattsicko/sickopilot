@@ -3,7 +3,7 @@
 Desktop preview of the comma 3 UI (raylib, 2160x1080) — renders a screen and saves a PNG.
   ui_preview.py list                        list panel names
   ui_preview.py home|onroad|nav [--show]    home screen / driving screen / driving + navigation map
-  ui_preview.py "Quick Settings" [--expand Steering|all] [--scroll PX] [--show]
+  ui_preview.py "Quick Settings" [--expand <group page>] [--scroll PX] [--show]
 --show opens a visible window you can click (close it to exit) instead of saving a screenshot.
 Output: tools/local/preview/<name>.png
 """
@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 os.environ.setdefault("NAV_ROADS_DB", os.path.expanduser("~/src/sp-fork-data/roads.sqlite"))
 flag = os.path.join(tempfile.gettempdir(), "nav_map_enabled"); open(flag, "w").close()
 os.environ.setdefault("NAV_MAP_FLAG", flag)
+os.environ.setdefault("SP_FLAG_DIR", tempfile.gettempdir())
 
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
 SHOW = "--show" in sys.argv
@@ -96,7 +97,11 @@ for should_render in gui_app.render():
   frames += 1
   if not scrolled and frames == 10 and target not in ("home", "onroad", "nav"):
     panel = settings._panels[settings._current_panel].instance
-    if EXPAND and hasattr(panel, "_sections"):
+    if EXPAND and hasattr(panel, "_pages"):   # Matt Menu: open a group page
+      for i, (title, sc_) in enumerate(panel._pages):
+        if title.lower() == EXPAND.lower():
+          panel._refresh(); panel._page = i; sc_.show_event()
+    elif EXPAND and hasattr(panel, "_sections"):
       for header, _rows in panel._sections:
         if EXPAND == "all" or header.title.lower() == EXPAND.lower():
           if not header.expanded: panel._toggle_section(header)

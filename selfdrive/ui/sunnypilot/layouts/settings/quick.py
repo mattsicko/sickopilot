@@ -1,7 +1,7 @@
 """
-LOCAL PATCH (2026-12-03): "Quick Settings" panel.
+LOCAL PATCH (2026-12-03): "Matt Menu" (quick settings) panel.
 
-One organized, collapsible page for the sunnypilot settings whose own panels are empty stubs on this
+One organized page (group list -> per-group page, stock row/Back-button styling) for the sunnypilot settings whose own panels are empty stubs on this
 branch (Steering, Cruise, Visuals, Display, ...). Everything is catalog-driven (CATALOG below):
   bool   -> toggle            enum -> segmented buttons (stores button index)
   map    -> -/+ stepper over a fixed list of stored values (value_map)
@@ -17,14 +17,13 @@ from openpilot.common.params import Params
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.sunnypilot.lib.styles import style
+from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.sunnypilot.widgets.list_view import toggle_item_sp, multiple_button_item_sp, option_item_sp, ListItemSP
 from openpilot.system.ui.widgets import Widget
-from openpilot.system.ui.widgets.list_view import ToggleAction
+from openpilot.system.ui.widgets.list_view import ToggleAction, button_item
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 
-FLAG_DIR = "/data/panda_fw"
-HEADER_HEIGHT = 120
-HEADER_COLOR = rl.Color(0, 200, 200, 255)   # same cyan as the MADS lateral-only border
+FLAG_DIR = os.getenv("SP_FLAG_DIR", "/data/panda_fw")   # env override = desktop preview
 LOCK_COLOR = rl.Color(255, 170, 60, 255)
 
 
@@ -41,6 +40,11 @@ def _speed_offset_label(v):
   t = int(ui_state.params.get("SpeedLimitOffsetType", return_default=True) or 0)
   return "-" if t == 0 else (f"{v}%" if t == 2 else f"{v:+d} " + ("km/h" if ui_state.params.get_bool("IsMetric") else "mph"))
 
+
+_SP = "../../../sunnypilot/selfdrive/assets/offroad/"   # relative to selfdrive/assets/icons
+SECTION_ICONS = {"Navigation": _SP + "icon_map.png", "Steering": "chffr_wheel.png", "Lane Change & Blinker": _SP + "icon_lateral.png",
+                 "Cruise & Speed": _SP + "icon_vehicle.png", "Speed Limit": "speed_limit.png", "Alerts & Display": _SP + "icon_display.png",
+                 "Device & Recording": _SP + "icon_home.png"}
 
 ALC_TIMER = {0: -1, 1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 6: 5}
 ALC_LABELS = {-1: "Off", 0: "Nudge", 1: "Nudgeless", 2: "0.5 s", 3: "1 s", 4: "2 s", 5: "3 s"}
@@ -148,44 +152,36 @@ CATALOG = [
 ]
 
 
-class SectionHeader(Widget):
-  def __init__(self, title: str, on_click):
+class BackButton(Widget):
+  """Same grey pill as the stock Network panel's Advanced/Back button."""
+  def __init__(self):
     super().__init__()
-    self.title = title
-    self.expanded = False
-    self._font = gui_app.font(FontWeight.BOLD)
-    self._rect = rl.Rectangle(0, 0, 0, HEADER_HEIGHT)
-    self.set_click_callback(on_click)
+    self._font = gui_app.font(FontWeight.MEDIUM)
+    self.set_rect(rl.Rectangle(0, 0, 400, 100))
 
-  def set_parent_rect(self, parent_rect: rl.Rectangle) -> None:
-    super().set_parent_rect(parent_rect)
-    self._rect.width = parent_rect.width
-
-  def _render(self, rect):
-    if self.is_pressed:
-      rl.draw_rectangle_rounded(self._rect, 0.15, 10, rl.Color(40, 40, 40, 255))
-    arrow = "v" if self.expanded else ">"
-    y = self._rect.y + (HEADER_HEIGHT - 60) / 2
-    rl.draw_text_ex(self._font, f"{arrow}  {self.title}", rl.Vector2(self._rect.x + style.ITEM_PADDING, y), 60, 0, HEADER_COLOR)
+  def _render(self, _):
+    color = rl.Color(74, 74, 74, 255) if self.is_pressed else rl.Color(57, 57, 57, 255)
+    rl.draw_rectangle_rounded(self._rect, 0.6, 10, color)
+    sz = measure_text_cached(self._font, "Back", 60)
+    rl.draw_text_ex(self._font, "Back", rl.Vector2(self._rect.x + (self._rect.width - sz.x) / 2,
+                                                   self._rect.y + (self._rect.height - sz.y) / 2), 60, 0, rl.WHITE)
 
 
 class QuickSettingsLayout(Widget):
+  """Matt Menu: a main list (one stock-style row per group, OPEN button) -> a page per group with a Back button."""
   def __init__(self):
     super().__init__()
     self._params = Params()
     self._rows: list[tuple[dict, ListItemSP]] = []
-    self._sections: list[tuple[SectionHeader, list[ListItemSP]]] = []
-    items: list[Widget] = []
+    self._pages: list[tuple[str, Scroller]] = []
+    self._page: int | None = None
+    self._title_font = gui_app.font(FontWeight.BOLD)
+    self._back = BackButton()
+    self._back.set_click_callback(self._close_page)
 
-    self._lock_note = ListItemSP(title="Driving settings are locked while onroad", title_color=LOCK_COLOR)
-    self._lock_note.set_visible(lambda: not ui_state.is_offroad())
-    items.append(self._lock_note)
-
+    main_items: list[Widget] = []
     for section, entries in CATALOG:
       rows = []
-      header = SectionHeader(section, None)
-      header.set_click_callback(lambda h=header: self._toggle_section(h))
-      items.append(header)
       for e in entries:
         if not self._key_ok(e):
           continue
@@ -195,11 +191,27 @@ class QuickSettingsLayout(Widget):
           continue  # never let one bad entry take down the UI
         rows.append(row)
         self._rows.append((e, row))
-        items.append(row)
-      self._sections.append((header, rows))
-      self._apply_section(header, rows)
+      if not rows:
+        continue
+      lock = ListItemSP(title="Driving settings are locked while onroad", title_color=LOCK_COLOR)
+      lock.set_visible(lambda: not ui_state.is_offroad())
+      idx = len(self._pages)
+      self._pages.append((section, Scroller([lock, *rows], line_separator=True, spacing=0)))
+      summary = ", ".join(e["title"] for e in entries[:4] if self._key_ok(e)) + (", ..." if len(rows) > 4 else "")
+      row = button_item(section, "OPEN", summary, callback=lambda i=idx: self._open_page(i))   # stock row (draws icons)
+      row.set_icon(SECTION_ICONS.get(section))
+      main_items.append(row)
+    self._main = Scroller(main_items, line_separator=True, spacing=0)
 
-    self._scroller = Scroller(items, line_separator=True, spacing=0)
+  def _open_page(self, idx):
+    if not self._main.scroll_panel.is_touch_valid():
+      return
+    self._refresh()
+    self._page = idx
+    self._pages[idx][1].show_event()
+
+  def _close_page(self):
+    self._page = None
 
   # --- building ---
   def _key_ok(self, e) -> bool:
@@ -260,20 +272,6 @@ class QuickSettingsLayout(Widget):
     except OSError:
       pass
 
-  # --- sections ---
-  def _toggle_section(self, header):
-    if not self._scroller.scroll_panel.is_touch_valid():
-      return
-    header.expanded = not header.expanded
-    for h, rows in self._sections:
-      if h is header:
-        self._apply_section(h, rows)
-
-  @staticmethod
-  def _apply_section(header, rows):
-    for r in rows:
-      r.set_visible(header.expanded)
-
   # --- state sync (widgets only read their param once) ---
   def _refresh(self):
     for e, row in self._rows:
@@ -297,8 +295,16 @@ class QuickSettingsLayout(Widget):
         pass
 
   def _render(self, rect):
-    self._scroller.render(rect)
+    if self._page is None:
+      self._main.render(rect)
+      return
+    title, scroller = self._pages[self._page]
+    self._back.set_position(rect.x, rect.y + 20)
+    self._back.render()
+    rl.draw_text_ex(self._title_font, title, rl.Vector2(rect.x + 450, rect.y + 35), 70, 0, rl.WHITE)
+    scroller.render(rl.Rectangle(rect.x, rect.y + 140, rect.width, rect.height - 140))
 
   def show_event(self):
+    self._page = None
     self._refresh()
-    self._scroller.show_event()
+    self._main.show_event()
