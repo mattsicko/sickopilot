@@ -115,6 +115,10 @@ def get_properties() -> tuple[str, str, str]:
 
 
 def init(project: SentryProject) -> bool:
+  # LOCAL PATCH (sickopilot): never send crash reports to sunnypilot's Sentry. Crashes are still logged locally
+  # (swaglog / tombstones). With no client initialized, capture_exception()/report_tombstone() are no-ops.
+  if os.getenv("SICKOPILOT_SENTRY") != "1":
+    return False
   build_metadata = get_build_metadata()
 
   env = build_metadata.channel_type

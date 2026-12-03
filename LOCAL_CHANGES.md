@@ -16,6 +16,7 @@ Newer sunnypilot releases dropped comma 3 support (AR0231 camera driver, STM32F4
 | 5 | Offline navigation: navd (Valhalla + SQLite geocoder, phone page :8082), split-screen map, Navigation panel | `sunnypilot/navd/`, `selfdrive/ui/sunnypilot/onroad/nav_map.py`, `.../settings/navigation.py`, `selfdrive/ui/layouts/main.py`, `selfdrive/ui/sunnypilot/ui_state.py`, `system/manager/process_config.py` | navd runs only if `/data/nav/valhalla.json` exists; map: `/data/panda_fw/nav_map_enabled` |
 | 7 | Display name "sickopilot" (home screen + every translated UI string; internal names stay sunnypilot) | `system/ui/lib/multilang.py`, `selfdrive/ui/layouts/home.py` | - |
 | 8 | sunnylink removed: its 5 services never start, UI stops polling its servers, panel hidden (code kept, re-enable via SICKOPILOT_DISABLED in process_config.py) | `system/manager/process_config.py`, `selfdrive/ui/sunnypilot/ui_state.py`, `.../settings/settings.py` | - |
+| 9 | No crash reports to sunnypilot (Sentry off; crashes still logged on the device). Nothing is sent to sunnypilot servers; comma.ai uploads unchanged | `system/sentry.py` | set env SICKOPILOT_SENTRY=1 to re-enable |
 | 6 | Panda: use the 0.10.1 F4 firmware (branch firmware hangs once car CAN starts) | `panda` submodule → mattsicko/panda | — (pending) |
 
 Not in git (device/data state, re-apply after AGNOS updates):
