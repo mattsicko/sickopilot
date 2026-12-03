@@ -32,10 +32,14 @@ COMFORT_DECEL = 1.0         # m/s^2, braking profile toward the curve
 HORIZON_T = 7.0             # s of model prediction considered
 PERSIST_FRAMES = 4          # model frames (20 Hz) a curve must be seen before acting -> rejects one-frame blips
 MIN_V = 9.0                 # m/s (~20 mph); below this curves are left to the driver/model
-CAP_MIN, CAP_MAX = 1.2, 4.0
+CAP_MIN, CAP_MAX = 1.2, 3.5
 BANDS = [(0, 15), (15, 25), (25, 35), (35, 99)]   # m/s speed bands, learned separately
-LEARN_MIN_OUTPUT = 0.45     # only learn from high-load samples (normalized torque)
-LEARN_ALPHA = 0.002         # per sample at 100 Hz-equivalent; ~5 s of high load moves the estimate meaningfully
+LEARN_MIN_ACCEL = 1.2       # m/s^2: only learn from real cornering (light-load samples are dominated by friction terms)
+LEARN_MAX_ERR = 0.3         # m/s^2: and only while the car is actually holding the requested path
+LEARN_ALPHA = 0.01          # per model frame (20 Hz)
+SAT_OUTPUT, SAT_ERR = 0.95, 0.25   # torque maxed out and the car falling short -> hard limit
+SAT_ALPHA = 0.1
+ABS_CAP = 2.8               # m/s^2: never plan curves harder than this, however strong the steering looks
 SAVE_PERIOD = 60.0          # s
 RELEASE_MARGIN = 0.5        # m/s: stop limiting once target is this far above current speed
 
@@ -102,13 +106,18 @@ class CurveSpeedLearned:
       out, a_act = abs(ts.output), abs(ts.actualLateralAccel)
     except Exception:
       return
-    if not ts.active or cs.steeringPressed or v_ego < 8.0 or out < LEARN_MIN_OUTPUT or a_act < 0.5:
+    if not ts.active or cs.steeringPressed or v_ego < 8.0:
       return
-    est = float(np.clip(a_act / max(out, 1e-3), CAP_MIN, CAP_MAX))
+    a_des = abs(ts.desiredLateralAccel)
     b = _band(v_ego)
     cur = self._capacity[b] if self._capacity[b] is not None else laf
-    # learn faster downward (car could not keep up) than upward
-    alpha = LEARN_ALPHA * (3.0 if est < cur else 1.0)
+    if out >= SAT_OUTPUT and a_des - a_act > SAT_ERR and a_act > 0.8:
+      est, alpha = a_act, SAT_ALPHA          # saturated: what it actually held is the limit
+    elif a_act >= LEARN_MIN_ACCEL and abs(a_des - a_act) < LEARN_MAX_ERR and 0.3 <= out < SAT_OUTPUT:
+      est, alpha = a_act / out, LEARN_ALPHA  # extrapolate this corner to full torque
+    else:
+      return
+    est = float(np.clip(est, CAP_MIN, CAP_MAX))
     self._capacity[b] = cur + (est - cur) * alpha
     self._dirty = True
 
@@ -130,7 +139,7 @@ class CurveSpeedLearned:
       self._last_save = now
       self._save()
 
-    cap = MARGIN * self.capacity(v_ego, laf)
+    cap = min(MARGIN * self.capacity(v_ego, laf), ABS_CAP)
     self.cap_used = cap
 
     v_cand = V_CRUISE_UNSET
