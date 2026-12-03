@@ -54,6 +54,11 @@ class HomeLayout(Widget):
 
     self.update_notif_rect = rl.Rectangle(0, 0, 200, HEADER_HEIGHT - 10)
     self.alert_notif_rect = rl.Rectangle(0, 0, 220, HEADER_HEIGHT - 10)
+    try:  # LOCAL PATCH: destination search button in the header
+      from openpilot.selfdrive.ui.sunnypilot.nav_search import SearchButton
+      self._search_btn = SearchButton(HEADER_HEIGHT, bg=rl.Color(51, 51, 51, 255))
+    except Exception:
+      self._search_btn = None
 
     self._prime_widget = PrimeWidget()
     self._setup_widget = SetupWidget()
@@ -170,6 +175,17 @@ class HomeLayout(Widget):
       text_x = self.alert_notif_rect.x + (self.alert_notif_rect.width - text_size.x) // 2
       text_y = self.alert_notif_rect.y + (self.alert_notif_rect.height - text_size.y) // 2
       rl.draw_text_ex(font, alert_text, rl.Vector2(int(text_x), int(text_y)), HEAD_BUTTON_FONT_SIZE, 0, rl.WHITE)
+
+    # LOCAL PATCH: destination search button after the notification chips
+    if self._search_btn is not None:
+      sx = self.header_rect.x
+      if self.update_available:
+        sx += self.update_notif_rect.width + 20
+      if self.alert_count > 0:
+        sx = self.alert_notif_rect.x + self.alert_notif_rect.width + 20
+      self._search_btn.set_position(sx, self.header_rect.y)
+      self._search_btn.render()
+      version_text_width = min(version_text_width, self.header_rect.x + self.header_rect.width - (sx + HEADER_HEIGHT + SPACING))
 
     # Version text (right aligned)
     if self.update_available or self.alert_count > 0:

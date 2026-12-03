@@ -60,3 +60,9 @@ Needs TSS2 radar tracks on the RAV4 - verify liveTracks has points on the first 
 The panda submodule points at github.com/mattsicko/panda branch sickopilot (6823073): ships the known-good comma 3 F4
 firmware from sunnypilot staging-tici 1f7233cb (sig 1eb681e4..., same file as /data/panda_fw/panda_f4_sp0.10.1.bin.signed)
 and constants.py F4 app_fn points at it. The /data/panda_fw constants.py hand patch is no longer needed after the switch.
+
+## 15. Magnifier search buttons (2026-12-03)
+Round magnifying-glass button on the home header and on the driving screen (left of the experimental-mode button).
+Tap -> Settings > Navigation with the destination keyboard already up. Enabled only when parked/stopped (<0.5 m/s),
+dimmed while moving. From the driving screen, picking GO returns to the driving view. nav_search.py (button + handler);
+MainLayout registers the handler; HudRendererSP.user_interacting includes it so taps do not toggle the sidebar.

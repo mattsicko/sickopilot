@@ -11,9 +11,12 @@ hide speedometer). Each extra is optional and wrapped so a failure only hides th
 import pyray as rl
 
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.ui.onroad.hud_renderer import HudRenderer
+from openpilot.selfdrive.ui.onroad.hud_renderer import HudRenderer, UI_CONFIG
 from openpilot.selfdrive.ui.sunnypilot.onroad.developer_ui import DeveloperUiRenderer
 from openpilot.selfdrive.ui.ui_state import ui_state
+
+
+SEARCH_BTN_SIZE = 140
 
 
 def _try(factory):
@@ -40,6 +43,8 @@ class HudRendererSP(HudRenderer):
     self._rocket_fuel = _try(RocketFuel)
     self._torque_bar = _try(lambda: TorqueBar(scale=3.0, always=True))
     self._broken: set[str] = set()
+    from openpilot.selfdrive.ui.sunnypilot.nav_search import SearchButton
+    self._search_btn = _try(lambda: SearchButton(SEARCH_BTN_SIZE))
 
   def _safe(self, name, fn):
     if name in self._broken:
@@ -82,3 +87,11 @@ class HudRendererSP(HudRenderer):
       self._safe("circular_alerts", lambda: self._circular_alerts.render(rect))
     if self._rocket_fuel and ui_state.rocket_fuel:
       self._safe("accel_bar", lambda: self._rocket_fuel.render(rect, ui_state.sm))
+    if self._search_btn:  # LOCAL PATCH: destination search, left of the experimental-mode button
+      x = rect.x + rect.width - UI_CONFIG.border_size - UI_CONFIG.button_size - 40 - SEARCH_BTN_SIZE
+      y = rect.y + UI_CONFIG.border_size + (UI_CONFIG.button_size - SEARCH_BTN_SIZE) / 2
+      self._search_btn.set_position(x, y)
+      self._safe("search_button", self._search_btn.render)
+
+  def user_interacting(self) -> bool:
+    return super().user_interacting() or bool(self._search_btn and self._search_btn.is_pressed)

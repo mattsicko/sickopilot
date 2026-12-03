@@ -65,6 +65,11 @@ class MainLayout(Widget):
     self._layouts[MainState.HOME].set_settings_callback(lambda: self.open_settings(PanelType.TOGGLES))
     self._layouts[MainState.SETTINGS].set_callbacks(on_close=self._set_mode_for_state)
     self._layouts[MainState.ONROAD].set_click_callback(self._on_onroad_clicked)
+    try:  # LOCAL PATCH: magnifier buttons (home + driving screen) -> Settings > Navigation with the keyboard up
+      from openpilot.selfdrive.ui.sunnypilot import nav_search
+      nav_search.set_handler(self._open_nav_search)
+    except Exception:
+      pass
     device.add_interactive_timeout_callback(self._set_mode_for_state)
 
   def _update_layout_rects(self):
@@ -107,6 +112,16 @@ class MainLayout(Widget):
     user_bookmark = messaging.new_message('bookmarkButton')
     user_bookmark.valid = True
     self._pm.send('bookmarkButton', user_bookmark)
+
+  def _open_nav_search(self):  # LOCAL PATCH
+    settings = self._layouts[MainState.SETTINGS]
+    for ptype, info in settings._panels.items():
+      if hasattr(info.instance, "start_search"):
+        from_driving = self._current_mode == MainState.ONROAD
+        info.instance.request_close = lambda: settings._close_callback() if settings._close_callback else None
+        info.instance.start_search(from_driving)
+        self.open_settings(ptype)
+        return
 
   def _on_onroad_clicked(self):
     self._sidebar.set_visible(not self._sidebar.is_visible)

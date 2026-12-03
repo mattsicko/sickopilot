@@ -40,6 +40,10 @@ class NavigationLayout(Widget):
     self._ip = ""
     self._last_poll = 0.0
     self._busy = False
+    self._search_on_show = False      # magnifier button: open the keyboard when the page appears
+    self._close_after_go = False      # opened from the driving screen: go back once a destination is picked
+    self._close_pending = False
+    self.request_close = None         # set by MainLayout (closes settings, back to driving/home)
     self._scroller = Scroller(self._initialize_items(), line_separator=True, spacing=0)
 
   # ---------- items ----------
@@ -124,13 +128,21 @@ class NavigationLayout(Widget):
         self._bg(lambda: _http("/api/search?q=" + urllib.parse.quote(text.strip())), done)
     InputDialogSP("Search destination", "Address, place or business", callback=cb).show()
 
+  def start_search(self, from_driving: bool = False):
+    """Magnifier button: show this page with the keyboard up (only when stopped)."""
+    self._search_on_show = True
+    self._close_after_go = from_driving
+
   def _go(self, e):
     if not e:
       return
     self._results = []
     self._msg = _ascii(f"Routing to {e.get('label', '')}...")
-    self._bg(lambda: _http("/api/go", {"lat": e["lat"], "lon": e["lon"], "label": e.get("label", "")}),
-             lambda r: setattr(self, "_msg", ""))
+    def done(r):
+      self._msg = ""
+      if self._close_after_go:
+        self._close_pending = True   # handled on the UI thread in _render
+    self._bg(lambda: _http("/api/go", {"lat": e["lat"], "lon": e["lon"], "label": e.get("label", "")}), done)
 
   def _poll(self):
     try:
@@ -152,7 +164,18 @@ class NavigationLayout(Widget):
       self._last_poll, self._busy = now, True
       threading.Thread(target=self._poll, daemon=True).start()
     self._scroller.render(rect)
+    if self._search_on_show:
+      self._search_on_show = False
+      if ui_state.is_offroad() or ui_state.sm["carState"].vEgo < 0.5:
+        self._on_search()
+    if self._close_pending:
+      self._close_pending = self._close_after_go = False
+      if self.request_close is not None:
+        self.request_close()
 
   def show_event(self):
     self._last_poll = 0.0
     self._scroller.show_event()
+
+  def hide_event(self):
+    self._close_after_go = self._close_pending = False
