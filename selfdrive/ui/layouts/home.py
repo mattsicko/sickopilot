@@ -60,7 +60,11 @@ class HomeLayout(Widget):
     except Exception:
       self._search_btn = None
 
-    self._prime_widget = PrimeWidget()
+    try:  # LOCAL PATCH: "Where to?" navigation card instead of the comma prime ad
+      from openpilot.selfdrive.ui.sunnypilot.nav_search import WhereToCard
+      self._prime_widget = WhereToCard()
+    except Exception:
+      self._prime_widget = PrimeWidget()
     self._setup_widget = SetupWidget()
 
     self._exp_mode_button = ExperimentalModeButton()

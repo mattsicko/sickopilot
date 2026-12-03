@@ -5,6 +5,7 @@ Settings > Navigation with the destination keyboard already up.
 MainLayout registers the handler with set_handler(); the buttons just call request().
 """
 import math
+import time
 from collections.abc import Callable
 
 import pyray as rl
@@ -60,3 +61,59 @@ class SearchButton(Widget):
     end = rl.Vector2(lens_c.x + math.cos(a) * (lens_r + 19 * s), lens_c.y + math.sin(a) * (lens_r + 19 * s))
     rl.draw_line_ex(start, end, 9 * s, col)
     rl.draw_circle_v(end, 4.5 * s, col)  # rounded handle end
+
+
+class WhereToCard(Widget):
+  """LOCAL PATCH: home-screen card (replaces the comma prime ad): tap to search a destination; shows the active route."""
+  BG = rl.Color(51, 51, 51, 255)
+
+  def __init__(self):
+    super().__init__()
+    self._status: dict = {}
+    self._last_poll = 0.0
+    self._polling = False
+    self._icon = SearchButton(150, bg=rl.Color(70, 91, 234, 255))
+    self._icon.set_click_callback(request)
+    self.set_click_callback(request)
+
+  def _poll(self):
+    import json, urllib.request
+    try:
+      self._status = json.loads(urllib.request.urlopen("http://127.0.0.1:8082/api/status", timeout=2).read())
+    except Exception:
+      self._status = {}
+    self._polling = False
+
+  def _status_text(self) -> str:
+    s = self._status
+    if not s:
+      return "Offline navigation is installing or not running yet."
+    st, label = s.get("state"), s.get("label", "")
+    if st in ("navigating", "rerouting"):
+      rem = s.get("remaining_m")
+      extra = f" - {rem / 1609.34:.1f} mi, {int(s.get('eta_s', 0) // 60)} min" if rem is not None else ""
+      return f"Navigating to {label}{extra}"
+    if st == "routing":
+      return f"Routing to {label}..."
+    return "Search an address, business or town. Works offline."
+
+  def _render(self, rect: rl.Rectangle):
+    import threading
+    from openpilot.system.ui.lib.application import gui_app, FontWeight
+    from openpilot.system.ui.lib.wrap_text import wrap_text
+    now = time.monotonic()
+    if now - self._last_poll > 3.0 and not self._polling:
+      self._last_poll, self._polling = now, True
+      threading.Thread(target=self._poll, daemon=True).start()
+
+    rl.draw_rectangle_rounded(rect, 0.025, 10, self.BG)
+    if self.is_pressed:
+      rl.draw_rectangle_rounded(rect, 0.025, 10, rl.Color(255, 255, 255, 20))
+    x, y, w = rect.x + 80, rect.y + 90, rect.width - 160
+    bold, normal = gui_app.font(FontWeight.BOLD), gui_app.font(FontWeight.NORMAL)
+    rl.draw_text_ex(bold, "Where to?", rl.Vector2(x, y), 75, 0, rl.WHITE)
+    lines = wrap_text(normal, self._status_text(), 56, int(w))
+    for i, line in enumerate(lines[:4]):
+      rl.draw_text_ex(normal, line, rl.Vector2(x, y + 130 + i * 68), 56, 0, rl.Color(200, 200, 200, 255))
+    self._icon.set_position(rect.x + rect.width - 80 - 150, rect.y + rect.height - 80 - 150)
+    self._icon.render()
