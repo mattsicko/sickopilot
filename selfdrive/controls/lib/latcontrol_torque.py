@@ -48,6 +48,14 @@ class LatControlTorque(LatControl):
 
     self.extension = LatControlTorqueExt(self, CP, CP_SP, CI)
 
+    # LOCAL PATCH (2026-12-03): NNLC still adds the 0.10.1 LOW_SPEED_FACTOR to its own error, so the new
+    # speed-scheduled KP_INTERP double-counts low-speed gain (kp 2.0 @15 m/s, 3.5 @10 m/s -> jittery output).
+    # With NNLC on, restore 0.10.1 constant gains (kp 1.0, ki 0.3). Disable: rm /data/panda_fw/nnlc_legacy_pid
+    import os
+    if self.extension.enabled and self.extension.has_nn_model and os.path.exists("/data/panda_fw/nnlc_legacy_pid"):
+      self.pid = PIDController(1.0, 0.3, rate=1/self.dt)
+      self.update_limits()
+
   def update_live_torque_params(self, latAccelFactor, latAccelOffset, friction):
     self.torque_params.latAccelFactor = latAccelFactor
     self.torque_params.latAccelOffset = latAccelOffset
