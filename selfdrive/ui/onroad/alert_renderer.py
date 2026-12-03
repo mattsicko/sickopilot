@@ -116,6 +116,10 @@ class AlertRenderer(Widget):
 
   def _render(self, rect: rl.Rectangle):
     alert = self.get_alert(ui_state.sm)
+    try:
+      ui_state.onroad_brightness_handle_alerts(ui_state, alert)  # LOCAL PATCH: onroad brightness timer (alerts wake screen)
+    except Exception:
+      pass
     if not alert:
       return
 

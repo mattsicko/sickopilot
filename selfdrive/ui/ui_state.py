@@ -12,7 +12,7 @@ from openpilot.selfdrive.ui.lib.prime_state import PrimeState
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.hardware import HARDWARE, PC
 
-from openpilot.selfdrive.ui.sunnypilot.ui_state import UIStateSP
+from openpilot.selfdrive.ui.sunnypilot.ui_state import UIStateSP, DeviceSP
 
 BACKLIGHT_OFFROAD = 65 if HARDWARE.get_device_type() == "mici" else 50
 
@@ -234,6 +234,8 @@ class Device:
     if self._override_interactive_timeout is not None:
       return self._override_interactive_timeout
 
+    if ui_state.custom_interactive_timeout:  # LOCAL PATCH: Display > Settings Auto-Close
+      return ui_state.custom_interactive_timeout
     ignition_timeout = 10 if gui_app.big_ui() else 5
     return ignition_timeout if ui_state.ignition else 30
 
@@ -268,11 +270,19 @@ class Device:
       else:
         clipped_brightness = ((clipped_brightness + 16.0) / 116.0) ** 3.0
 
-      clipped_brightness = float(np.interp(clipped_brightness, [0, 1], [30, 100]))
+      try:
+        min_brightness = DeviceSP.set_min_onroad_brightness(ui_state, 30)  # LOCAL PATCH: onroad brightness
+      except Exception:
+        min_brightness = 30
+      clipped_brightness = float(np.interp(clipped_brightness, [0, 1], [min_brightness, 100]))
 
     brightness = round(self._brightness_filter.update(clipped_brightness))
     if not self._awake:
       brightness = 0
+    try:
+      brightness = round(DeviceSP.set_onroad_brightness(ui_state, self._awake, brightness))  # LOCAL PATCH
+    except Exception:
+      pass
 
     if brightness != self._last_brightness:
       if self._brightness_thread is None or not self._brightness_thread.is_alive():
@@ -287,6 +297,10 @@ class Device:
 
     if ignition_just_turned_off or any(ev.left_down for ev in gui_app.mouse_events):
       self._reset_interactive_timeout()
+      try:
+        DeviceSP.wake_from_dimmed_onroad_brightness(ui_state, gui_app.mouse_events)  # LOCAL PATCH
+      except Exception:
+        pass
 
     interaction_timeout = time.monotonic() > self._interaction_time
     if interaction_timeout and not self._prev_timed_out:

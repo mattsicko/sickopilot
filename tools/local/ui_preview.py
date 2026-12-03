@@ -4,6 +4,8 @@ Desktop preview of the comma 3 UI (raylib, 2160x1080) — renders a screen and s
   ui_preview.py list                        list panel names
   ui_preview.py home|onroad|nav [--show]    home screen / driving screen / driving + navigation map
   ui_preview.py "<sidebar section>" [--expand <sub-page>] [--scroll PX] [--show]
+  extras: --set KEY=VAL[,KEY=VAL] (params)  --flags a,b (flag files, others cleared)  --demo (blinker, blind spot,
+          road name, braking)  --stopped (car at standstill)
 --show opens a visible window you can click (close it to exit) instead of saving a screenshot.
 Output: tools/local/preview/<name>.png
 """
@@ -24,7 +26,14 @@ def _opt(name, default=None):
     v = sys.argv[sys.argv.index(name) + 1]; args.remove(v); return v
   return default
 SCROLL = int(_opt("--scroll", 0))
-EXPAND = _opt("--expand")   # Quick Settings: section title or "all"
+EXPAND = _opt("--expand")   # Matt Menu section: sub-page title
+SETS = _opt("--set", "")
+FLAGS = [f for f in _opt("--flags", "").split(",") if f]
+DEMO, STOPPED = "--demo" in sys.argv, "--stopped" in sys.argv
+for f in ("road_name", "steering_arc", "accel_bar"):
+  fp = os.path.join(os.environ["SP_FLAG_DIR"], f)
+  if f in FLAGS: open(fp, "w").close()
+  elif os.path.exists(fp): os.remove(fp)
 target = args[0] if args else "home"
 
 import pyray as rl
@@ -37,6 +46,14 @@ p = Params()
 p.put("HasAcceptedTerms", terms_version); p.put("CompletedTrainingVersion", training_version)
 p.put("DongleId", "0000000000000000"); p.put_bool("IsMetric", False)
 p.put("UpdaterCurrentDescription", "2025.003.000 / sickopilot / c1203fa / Dec 03")
+for k in ("BlindSpot", "ShowTurnSignals", "StandstillTimer", "HideVEgoUI", "RainbowMode", "ChevronInfo", "OnroadScreenOffBrightness"):
+  p.remove(k)
+for kv in [x for x in SETS.split(",") if x]:
+  k, v = kv.split("=")
+  try:
+    p.put_bool(k, v == "1") if v in ("0", "1") and k not in ("ChevronInfo", "DevUIInfo") else p.put(k, int(v))
+  except Exception:
+    p.put(k, int(v))
 
 from openpilot.system.ui.lib.application import gui_app
 if not SHOW:
@@ -45,7 +62,7 @@ from openpilot.selfdrive.ui.layouts.main import MainLayout, MainState
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 pm = messaging.PubMaster(["deviceState", "pandaStates", "driverStateV2", "carState", "gpsLocationExternal",
-                          "navInstruction", "navRoute", "selfdriveState"])
+                          "navInstruction", "navRoute", "selfdriveState", "liveMapDataSP"])
 
 # fake route: north on Westminster St area, Providence RI -> turn right in 0.2 mi
 ROUTE = [(41.8230, -71.4130), (41.8240, -71.4120), (41.8247, -71.4105), (41.8255, -71.4090), (41.8262, -71.4075),
@@ -61,7 +78,13 @@ def publish(onroad, nav):
   ps = messaging.new_message("pandaStates", 1); ps.pandaStates[0].pandaType = log.PandaState.PandaType.dos
   ps.pandaStates[0].ignitionLine = onroad; pm.send("pandaStates", ps)
   d = messaging.new_message("driverStateV2"); d.driverStateV2.leftDriverData.faceOrientation = [0, 0, 0]; pm.send("driverStateV2", d)
-  cs = messaging.new_message("carState", valid=True); cs.carState.vEgo = 13.4 if onroad else 0; pm.send("carState", cs)
+  cs = messaging.new_message("carState", valid=True); c_ = cs.carState
+  c_.vEgo = 0.0 if (STOPPED or not onroad) else 13.4; c_.standstill = STOPPED
+  if DEMO:
+    c_.leftBlinker = True; c_.rightBlindspot = True; c_.aEgo = -1.5
+  pm.send("carState", cs)
+  if DEMO:
+    lm = messaging.new_message("liveMapDataSP", valid=True); lm.liveMapDataSP.roadName = "Westminster Street"; pm.send("liveMapDataSP", lm)
   if nav:
     g = messaging.new_message("gpsLocationExternal", valid=True); gl = g.gpsLocationExternal
     gl.hasFix = True; gl.latitude, gl.longitude = ROUTE[2]; gl.speed = 13.4; gl.bearingDeg = bearing(ROUTE[2], ROUTE[3])
@@ -103,7 +126,7 @@ for should_render in gui_app.render():
     if SCROLL and sc is not None:
       sc.scroll_panel.set_offset(-SCROLL)
     scrolled = True
-  if not SHOW and time.monotonic() - t0 > 3.0:
+  if not SHOW and time.monotonic() - t0 > float(os.getenv("PREVIEW_SECS", "3.0")):
     rl.rl_draw_render_batch_active()  # flush queued draws before reading pixels
     img = rl.load_image_from_screen(); rl.export_image(img, out); rl.unload_image(img)
     print(out); break

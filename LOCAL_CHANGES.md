@@ -32,3 +32,14 @@ Navigation (+ map on/off), Display, Recording (sub-page Firehose), then stock De
 Removed: Toggles (all of it now in sections, with the stock Experimental Mode confirmation, longitudinal check and restart-locks ported),
 Firehose as its own page, and the empty Steering/Cruise/Visuals/Display/Trips stubs. Jumps to removed pages redirect (Toggles -> General,
 Firehose -> Recording > Firehose). Settings open on General. Duplicate copyparty toggle removed from Developer.
+
+## 11. Driving-screen extras ported from sunnypilot v2026.002.004 (2026-12-03)
+sunnypilot's 2026 releases don't run on the comma 3, so these were ported by hand (Matt Menu > Display):
+blind-spot warnings + turn-signal arrows, standstill timer (also shows the green-light / lead-departure circle when those
+alerts fire), road name (needs OSM data), hide speedometer, steering arc, acceleration bar, lead-car info, rainbow path,
+and Display > Screen & Brightness (onroad brightness/screen off after a delay, settings auto-close).
+Road name / steering arc / acceleration bar have no param key in this build -> flag files road_name, steering_arc,
+accel_bar in /data/panda_fw. ChevronInfo is written as 0 (off) if unset (stock default would be All).
+Every extra is wrapped so a failure disables only that extra. Also: gui_app.texture(flip_x=), mici TorqueBar updated to the
+2026 version (scale/always args), Developer UI buttons fixed (Off/Right/Bottom/Right+Bottom; Bottom was missing).
+Not ported: post-blinker delay, torque tune presets, camera offset, Plan+ / lateral maneuver mode, Toyota SNG hack.

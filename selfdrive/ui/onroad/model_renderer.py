@@ -52,6 +52,11 @@ class ModelRenderer(Widget):
     self._road_edge_stds = np.zeros(2, dtype=np.float32)
     self._lead_vehicles = [LeadVehicle(), LeadVehicle()]
     self._path_offset_z = HEIGHT_INIT[0]
+    # LOCAL PATCH: ported sunnypilot v2026 lead metrics + rainbow path
+    from openpilot.selfdrive.ui.sunnypilot.onroad.chevron_metrics import ChevronMetrics
+    from openpilot.selfdrive.ui.sunnypilot.onroad.rainbow_path import RainbowPath
+    self._chevron_metrics = ChevronMetrics()
+    self._rainbow_path = RainbowPath()
 
     # Initialize ModelPoints objects
     self._path = ModelPoints()
@@ -128,6 +133,11 @@ class ModelRenderer(Widget):
 
     if render_lead_indicator and radar_state:
       self._draw_lead_indicator()
+      if ui_state.chevron_metrics:  # LOCAL PATCH: lead-car metrics (ported)
+        try:
+          self._chevron_metrics.draw_lead_status(sm, radar_state, self._rect, self._lead_vehicles)
+        except Exception:
+          pass
 
   def _update_raw_points(self, model):
     """Update raw 3D points from model data"""
@@ -280,6 +290,13 @@ class ModelRenderer(Widget):
 
     allow_throttle = sm['longitudinalPlan'].allowThrottle or not self._longitudinal_control
     self._blend_filter.update(int(allow_throttle))
+
+    if ui_state.rainbow_path:  # LOCAL PATCH: rainbow path (ported)
+      try:
+        self._rainbow_path.draw_rainbow_path(self._rect, self._path)
+        return
+      except Exception:
+        pass
 
     if self._experimental_mode:
       # Draw with acceleration coloring

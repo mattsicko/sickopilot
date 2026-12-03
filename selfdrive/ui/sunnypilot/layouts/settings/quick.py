@@ -47,6 +47,7 @@ ALC_TIMER = {0: -1, 1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 6: 5}
 ALC_LABELS = {-1: "Off", 0: "Nudge", 1: "Nudgeless", 2: "0.5 s", 3: "1 s", 4: "2 s", 5: "3 s"}
 OFFROAD_MIN = {i: v for i, v in enumerate([0, 5, 10, 15, 30, 60, 120, 180, 300, 600, 1440, 1800])}
 ACC_LONG = {1: 1, 2: 5, 3: 10}
+ONROAD_TIMER = {0: 3, 1: 5, 2: 7, 3: 10, 4: 15, 5: 30, **{i: (i - 5) * 60 for i in range(6, 16)}}
 
 # (section, [entries]); entry keys: kind, key, title, desc, onroad (allowed while driving), requires (param that must be on),
 # restart (stock 'needs restart': requests an onroad cycle, locked while engaged), needs_long (only with openpilot longitudinal),
@@ -132,12 +133,42 @@ CATALOG = [
     dict(kind="range", key="SpeedLimitValueOffset", title="Speed Limit Offset", lo=-30, hi=30, step=1, label=_speed_offset_label,
          desc="Added to the detected speed limit."),
   ]),
+  ("Driving Screen", [
+    dict(kind="bool", key="BlindSpot", title="Show Blind Spot Warnings", onroad=True,
+         desc="Show a warning icon on the driving screen when the car's blind-spot monitor sees a vehicle beside you."),
+    dict(kind="bool", key="ShowTurnSignals", title="Show Turn Signals", onroad=True,
+         desc="Blinking turn-signal arrows at the top of the driving screen."),
+    dict(kind="bool", key="StandstillTimer", title="Standstill Timer", onroad=True,
+         desc="While stopped, show how long you've been stopped."),
+    dict(kind="flag", key="road_name", title="Show Road Name", onroad=True,
+         desc="Name of the road you're on, at the top of the screen. Needs OSM map data (Maps page)."),
+    dict(kind="bool", key="HideVEgoUI", title="Hide Speedometer", onroad=True,
+         desc="Don't draw the current speed on the driving screen."),
+    dict(kind="flag", key="steering_arc", title="Steering Arc", onroad=True,
+         desc="Arc at the bottom of the screen showing how hard sickopilot is steering."),
+    dict(kind="flag", key="accel_bar", title="Acceleration Bar", onroad=True,
+         desc="Bar on the left edge: green when accelerating, red when braking."),
+    dict(kind="enum", key="ChevronInfo", title="Lead Car Info", onroad=True, buttons=["Off", "Distance", "Speed", "Time", "All"],
+         desc="Show distance, speed and/or time-to-reach under the marker for the car ahead."),
+    dict(kind="bool", key="RainbowMode", title="Rainbow Path", onroad=True, desc="Draw the predicted path as an animated rainbow."),
+  ]),
+  ("Screen & Brightness", [
+    dict(kind="range", key="OnroadScreenOffBrightness", title="Onroad Brightness", onroad=True, lo=0, hi=22, step=1,
+         label=lambda v: {0: "Auto", 1: "Auto (Dark)", 2: "Screen Off"}.get(v, f"{(v - 2) * 5}%"),
+         desc="Screen brightness while driving after the delay below. Auto (Dark) lets auto brightness go dimmer. "
+              "Alerts and tapping the screen bring it back."),
+    dict(kind="map", key="OnroadScreenOffTimer", title="Dim After", onroad=True, vmap=ONROAD_TIMER,
+         label=lambda v: f"{v} s" if v < 60 else f"{v // 60} min", desc="How long after the last tap or alert before dimming."),
+    dict(kind="range", key="InteractivityTimeout", title="Settings Auto-Close", onroad=True, lo=0, hi=120, step=10,
+         label=lambda v: "Default" if not v else (f"{v} s" if v < 60 else f"{v // 60} min" + (f" {v % 60} s" if v % 60 else "")),
+         desc="Close settings and return to the driving/home screen after this long without a tap."),
+  ]),
   ("Alerts & Display", [
     dict(kind="bool", key="GreenLightAlert", title="Green Light Alert (Beta)", onroad=True,
          desc="Chime when the light you're stopped at turns green and nobody is ahead."),
     dict(kind="bool", key="LeadDepartAlert", title="Lead Departure Alert (Beta)", onroad=True,
          desc="Chime when stopped and the car ahead starts moving."),
-    dict(kind="enum", key="DevUIInfo", title="Developer UI", onroad=True, buttons=["Off", "Right", "Right+Bottom"],
+    dict(kind="enum", key="DevUIInfo", title="Developer UI", onroad=True, buttons=["Off", "Right", "Bottom", "Right+Bottom"],
          desc="Real-time metrics on the driving screen."),
     dict(kind="bool", key="IsLdwEnabled", title="Lane Departure Warnings", desc="Warn when drifting out of lane above 31 mph."),
     dict(kind="bool", key="AlwaysOnDM", title="Always-on Driver Monitoring", desc="Driver monitoring even when not engaged."),
@@ -175,7 +206,7 @@ SECTIONS = {
   "Steering": ([e for e in _STEER if e["key"] not in _TORQUE_KEYS],
                [("Lane Change & Blinker", _group("Lane Change & Blinker")), ("Torque Tuning", [e for e in _STEER if e["key"] in _TORQUE_KEYS])]),
   "Cruise & Speed": (_group("Cruise & Speed"), [("Speed Limit", _group("Speed Limit"))]),
-  "Display & Alerts": (_group("Alerts & Display"), []),
+  "Display & Alerts": (_group("Driving Screen") + _group("Alerts & Display"), [("Screen & Brightness", _group("Screen & Brightness"))]),
   "Recording & Data": ([e for e in _DEVICE if e["key"] not in _GENERAL_DEVICE], [("Firehose", "firehose")]),
 }
 ALL_ENTRIES = [e for _, entries in CATALOG for e in entries]

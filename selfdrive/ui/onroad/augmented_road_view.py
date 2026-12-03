@@ -36,6 +36,12 @@ ROAD_CAM_MIN_SPEED = 15.0  # m/s (34 mph)
 INF_POINT = np.array([1000.0, 0.0, 0.0])
 
 
+try:  # LOCAL PATCH: onroad brightness timer pause/resume
+  from openpilot.selfdrive.ui.sunnypilot.ui_state import OnroadTimerStatus
+except Exception:
+  OnroadTimerStatus = None
+
+
 class AugmentedRoadView(CameraView):
   def __init__(self, stream_type: VisionStreamType = VisionStreamType.VISION_STREAM_ROAD):
     super().__init__("camerad", stream_type)
@@ -221,6 +227,17 @@ class AugmentedRoadView(CameraView):
     self.model_renderer.set_transform(video_transform @ calib_transform)
 
     return self._cached_matrix
+
+  # LOCAL PATCH: onroad brightness timer runs only while the driving view is shown
+  def show_event(self):
+    super().show_event()
+    if OnroadTimerStatus is not None:
+      ui_state.reset_onroad_sleep_timer(OnroadTimerStatus.RESUME)
+
+  def hide_event(self):
+    super().hide_event()
+    if OnroadTimerStatus is not None:
+      ui_state.reset_onroad_sleep_timer(OnroadTimerStatus.PAUSE)
 
 
 if __name__ == "__main__":
