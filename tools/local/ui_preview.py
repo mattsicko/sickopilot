@@ -3,7 +3,7 @@
 Desktop preview of the comma 3 UI (raylib, 2160x1080) — renders a screen and saves a PNG.
   ui_preview.py list                        list panel names
   ui_preview.py home|onroad|nav [--show]    home screen / driving screen / driving + navigation map
-  ui_preview.py "Quick Settings" [--expand <group page>] [--scroll PX] [--show]
+  ui_preview.py "<sidebar section>" [--expand <sub-page>] [--scroll PX] [--show]
 --show opens a visible window you can click (close it to exit) instead of saving a screenshot.
 Output: tools/local/preview/<name>.png
 """
@@ -97,15 +97,9 @@ for should_render in gui_app.render():
   frames += 1
   if not scrolled and frames == 10 and target not in ("home", "onroad", "nav"):
     panel = settings._panels[settings._current_panel].instance
-    if EXPAND and hasattr(panel, "_pages"):   # Matt Menu: open a group page
-      for i, (title, sc_) in enumerate(panel._pages):
-        if title.lower() == EXPAND.lower():
-          panel._refresh(); panel._page = i; sc_.show_event()
-    elif EXPAND and hasattr(panel, "_sections"):
-      for header, _rows in panel._sections:
-        if EXPAND == "all" or header.title.lower() == EXPAND.lower():
-          if not header.expanded: panel._toggle_section(header)
-    sc = getattr(panel, "_scroller", None)
+    if EXPAND and hasattr(panel, "open_subpage"):   # Matt Menu section: open a sub-page
+      panel.open_subpage(next((t for t, _ in panel._subs if t.lower() == EXPAND.lower()), EXPAND))
+    sc = getattr(panel, "_scroller", None) or getattr(panel, "_main", None)
     if SCROLL and sc is not None:
       sc.scroll_panel.set_offset(-SCROLL)
     scrolled = True

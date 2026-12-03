@@ -3,7 +3,7 @@ LOCAL PATCH (2026-12-03): Navigation settings panel (was an empty stub on this b
 On-screen destination search (car stopped), favorites/recent, stop navigation, phone-page address.
 Talks to navd on http://127.0.0.1:8082 from background threads so the UI never blocks.
 """
-import json, subprocess, threading, time, urllib.parse, urllib.request
+import json, os, subprocess, threading, time, urllib.parse, urllib.request
 
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -12,7 +12,8 @@ from openpilot.system.ui.widgets import Widget, DialogResult
 from openpilot.system.ui.widgets.list_view import button_item, text_item
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 
-from openpilot.selfdrive.ui.sunnypilot.onroad.nav_map import _ascii
+from openpilot.selfdrive.ui.sunnypilot.onroad.nav_map import _ascii, FLAG_MAP
+from openpilot.system.ui.sunnypilot.widgets.list_view import toggle_item_sp
 
 API = "http://127.0.0.1:8082"
 N_RESULTS, N_FAV, N_RECENT = 8, 8, 8
@@ -50,6 +51,8 @@ class NavigationLayout(Widget):
                   "Results come from the offline Northeast map.", callback=self._on_search, enabled=stopped),
       button_item("Stop Navigation", "STOP", callback=lambda: self._bg(lambda: _http("/api/stop", {})),
                   enabled=lambda: self._status.get("state") in ("routing", "navigating", "rerouting", "arrived", "error")),
+      toggle_item_sp("Show Map While Navigating", "Split the driving screen (camera left, map right) while a route is active.",
+                     initial_state=os.path.exists(FLAG_MAP), callback=self._set_map_flag),
       text_item("Phone page", lambda: f"http://{self._ip}:8082" if self._ip else "-",
                 "Open this on your phone (same Wi-Fi or the comma hotspot) to search and send destinations."),
     ]
@@ -63,6 +66,16 @@ class NavigationLayout(Widget):
         it.set_visible(lambda l=lst, i=i: bool(self._entry(l, i)))
         items.append(it)
     return items
+
+  @staticmethod
+  def _set_map_flag(state):
+    try:
+      if state:
+        open(FLAG_MAP, "a").close()
+      elif os.path.exists(FLAG_MAP):
+        os.remove(FLAG_MAP)
+    except OSError:
+      pass
 
   def _entry(self, lst, i):
     src = self._results if lst == "results" else self._favs.get(lst, [])

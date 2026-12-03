@@ -1,7 +1,8 @@
 """
-LOCAL PATCH (2026-12-03): "Matt Menu" (quick settings) panel.
+LOCAL PATCH (2026-12-03): sickopilot "Matt Menu" settings sections.
 
-One organized page (group list -> per-group page, stock row/Back-button styling) for the sunnypilot settings whose own panels are empty stubs on this
+The settings sidebar is the Matt Menu; General / Steering / Cruise & Speed / Display & Alerts / Recording & Data are
+SectionLayout pages built from the catalog below (stock rows; sub-pages open with an OPEN row and close with a Back pill) for the sunnypilot settings whose own panels are empty stubs on this
 branch (Steering, Cruise, Visuals, Display, ...). Everything is catalog-driven (CATALOG below):
   bool   -> toggle            enum -> segmented buttons (stores button index)
   map    -> -/+ stepper over a fixed list of stored values (value_map)
@@ -19,7 +20,8 @@ from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.sunnypilot.lib.styles import style
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.sunnypilot.widgets.list_view import toggle_item_sp, multiple_button_item_sp, option_item_sp, ListItemSP
-from openpilot.system.ui.widgets import Widget
+from openpilot.system.ui.widgets import Widget, DialogResult
+from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
 from openpilot.system.ui.widgets.list_view import ToggleAction, button_item
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 
@@ -41,18 +43,20 @@ def _speed_offset_label(v):
   return "-" if t == 0 else (f"{v}%" if t == 2 else f"{v:+d} " + ("km/h" if ui_state.params.get_bool("IsMetric") else "mph"))
 
 
-_SP = "../../../sunnypilot/selfdrive/assets/offroad/"   # relative to selfdrive/assets/icons
-SECTION_ICONS = {"Navigation": _SP + "icon_map.png", "Steering": "chffr_wheel.png", "Lane Change & Blinker": _SP + "icon_lateral.png",
-                 "Cruise & Speed": _SP + "icon_vehicle.png", "Speed Limit": "speed_limit.png", "Alerts & Display": _SP + "icon_display.png",
-                 "Device & Recording": _SP + "icon_home.png"}
-
 ALC_TIMER = {0: -1, 1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 6: 5}
 ALC_LABELS = {-1: "Off", 0: "Nudge", 1: "Nudgeless", 2: "0.5 s", 3: "1 s", 4: "2 s", 5: "3 s"}
 OFFROAD_MIN = {i: v for i, v in enumerate([0, 5, 10, 15, 30, 60, 120, 180, 300, 600, 1440, 1800])}
 ACC_LONG = {1: 1, 2: 5, 3: 10}
 
-# (section, [entries]); entry keys: kind, key, title, desc, onroad (allowed while driving), requires (param that must be on)
+# (section, [entries]); entry keys: kind, key, title, desc, onroad (allowed while driving), requires (param that must be on),
+# restart (stock 'needs restart': requests an onroad cycle, locked while engaged), needs_long (only with openpilot longitudinal),
+# confirm (Experimental Mode: stock first-time confirmation dialog)
 CATALOG = [
+  ("General", [
+    dict(kind="bool", key="OpenpilotEnabledToggle", title="Enable sickopilot", restart=True,
+         desc="Use sickopilot for adaptive cruise control and lane keep driver assistance. Your attention is required at all times."),
+    dict(kind="bool", key="IsMetric", title="Use Metric Units", onroad=True, desc="km/h instead of mph."),
+  ]),
   ("Navigation", [
     dict(kind="flag", key="nav_map_enabled", title="Show Map While Navigating", onroad=True,
          desc="Split the driving screen (camera left, map right) while a route is active. Set destinations in the Navigation panel or on the phone page."),
@@ -98,10 +102,10 @@ CATALOG = [
          lo=0, hi=255, step=5, label=_mph, desc="Speed below which the blinker pauses steering."),
   ]),
   ("Cruise & Speed", [
-    dict(kind="enum", key="LongitudinalPersonality", title="Driving Personality", onroad=True,
+    dict(kind="enum", key="LongitudinalPersonality", title="Driving Personality", onroad=True, needs_long=True,
          buttons=["Aggressive", "Standard", "Relaxed"], desc="Following distance / acceleration style."),
-    dict(kind="bool", key="ExperimentalMode", title="Experimental Mode", onroad=True,
-         desc="End-to-end longitudinal: the model controls speed (slows for turns, stops at lights)."),
+    dict(kind="bool", key="ExperimentalMode", title="Experimental Mode", onroad=True, needs_long=True, confirm=True,
+         desc="End-to-end longitudinal: the model controls speed (slows for turns, stops at lights). Alpha quality; mistakes should be expected."),
     dict(kind="bool", key="DynamicExperimentalControl", title="Dynamic Experimental Control (DEC)",
          desc="Let the model switch automatically between ACC and Experimental mode."),
     dict(kind="bool", key="SmartCruiseControlVision", title="Smart Cruise Control – Vision",
@@ -117,7 +121,7 @@ CATALOG = [
     dict(kind="bool", key="IntelligentCruiseButtonManagement", title="Intelligent Cruise Button Mgmt (Alpha)",
          desc="Emulate cruise button presses. Not available with openpilot longitudinal (on for this car)."),
     dict(kind="bool", key="DisengageOnAccelerator", title="Disengage on Accelerator",
-         desc="Pressing the gas disengages sunnypilot."),
+         desc="Pressing the gas disengages sickopilot."),
   ]),
   ("Speed Limit", [
     dict(kind="enum", key="SpeedLimitMode", title="Speed Limit Mode", buttons=["Off", "Info", "Warning", "Assist"],
@@ -135,7 +139,6 @@ CATALOG = [
          desc="Chime when stopped and the car ahead starts moving."),
     dict(kind="enum", key="DevUIInfo", title="Developer UI", onroad=True, buttons=["Off", "Right", "Right+Bottom"],
          desc="Real-time metrics on the driving screen."),
-    dict(kind="bool", key="IsMetric", title="Use Metric Units", onroad=True, desc="km/h instead of mph."),
     dict(kind="bool", key="IsLdwEnabled", title="Lane Departure Warnings", desc="Warn when drifting out of lane above 31 mph."),
     dict(kind="bool", key="AlwaysOnDM", title="Always-on Driver Monitoring", desc="Driver monitoring even when not engaged."),
   ]),
@@ -145,11 +148,44 @@ CATALOG = [
     dict(kind="enum", key="DeviceBootMode", title="Wake-Up Behavior", onroad=True, buttons=["Standard", "Always Offroad"], desc=""),
     dict(kind="bool", key="QuietMode", title="Quiet Mode", onroad=True, desc="Mute non-critical sounds."),
     dict(kind="bool", key="OnroadUploads", title="Upload While Driving", onroad=True, desc="Allow uploads while onroad."),
-    dict(kind="bool", key="RecordFront", title="Record Driver Camera", desc="Upload driver-camera data to help improve DM."),
-    dict(kind="bool", key="RecordAudio", title="Record Audio", desc="Record microphone audio into the dashcam video."),
+    dict(kind="bool", key="RecordFront", title="Record Driver Camera", restart=True, desc="Upload driver-camera data to help improve DM."),
+    dict(kind="bool", key="RecordAudio", title="Record Audio", restart=True, desc="Record microphone audio into the dashcam video."),
     dict(kind="bool", key="EnableCopyparty", title="copyparty File Server", onroad=True, desc="Browse/download routes and logs from a browser on the LAN."),
   ]),
 ]
+
+
+def _group(name):
+  return next(entries for title, entries in CATALOG if title == name)
+
+
+def _pick(name, keys):
+  return [e for e in _group(name) if e["key"] in keys]
+
+
+_STEER = _group("Steering")
+_TORQUE_KEYS = {"EnforceTorqueControl", "LiveTorqueParamsToggle", "LiveTorqueParamsRelaxedToggle", "CustomTorqueParams",
+                "TorqueParamsOverrideEnabled", "TorqueParamsOverrideLatAccelFactor", "TorqueParamsOverrideFriction"}
+_DEVICE = _group("Device & Recording")
+_GENERAL_DEVICE = {"MaxTimeOffroad", "DeviceBootMode", "QuietMode"}
+
+# section -> (entries on the page, [(sub-page title, entries | widget factory)])
+SECTIONS = {
+  "General": (_group("General") + [e for e in _DEVICE if e["key"] in _GENERAL_DEVICE], []),
+  "Steering": ([e for e in _STEER if e["key"] not in _TORQUE_KEYS],
+               [("Lane Change & Blinker", _group("Lane Change & Blinker")), ("Torque Tuning", [e for e in _STEER if e["key"] in _TORQUE_KEYS])]),
+  "Cruise & Speed": (_group("Cruise & Speed"), [("Speed Limit", _group("Speed Limit"))]),
+  "Display & Alerts": (_group("Alerts & Display"), []),
+  "Recording & Data": ([e for e in _DEVICE if e["key"] not in _GENERAL_DEVICE], [("Firehose", "firehose")]),
+}
+ALL_ENTRIES = [e for _, entries in CATALOG for e in entries]
+
+
+def _widget_factory(name):
+  if name == "firehose":
+    from openpilot.selfdrive.ui.layouts.settings.firehose import FirehoseLayout
+    return FirehoseLayout()
+  raise KeyError(name)
 
 
 class BackButton(Widget):
@@ -167,53 +203,51 @@ class BackButton(Widget):
                                                    self._rect.y + (self._rect.height - sz.y) / 2), 60, 0, rl.WHITE)
 
 
-class QuickSettingsLayout(Widget):
-  """Matt Menu: a main list (one stock-style row per group, OPEN button) -> a page per group with a Back button."""
-  def __init__(self):
+class SectionLayout(Widget):
+  """One Matt Menu section (a settings sidebar entry)."""
+  def __init__(self, section: str):
     super().__init__()
     self._params = Params()
     self._rows: list[tuple[dict, ListItemSP]] = []
-    self._pages: list[tuple[str, Scroller]] = []
-    self._page: int | None = None
+    self._subs: list[tuple[str, Widget]] = []
+    self._sub: int | None = None
     self._title_font = gui_app.font(FontWeight.BOLD)
     self._back = BackButton()
-    self._back.set_click_callback(self._close_page)
+    self._back.set_click_callback(self.close_subpage)
 
-    main_items: list[Widget] = []
-    for section, entries in CATALOG:
-      rows = []
-      for e in entries:
-        if not self._key_ok(e):
-          continue
-        try:
-          row = self._make_row(e)
-        except Exception:
-          continue  # never let one bad entry take down the UI
-        rows.append(row)
-        self._rows.append((e, row))
-      if not rows:
+    entries, subs = SECTIONS[section]
+    items: list[Widget] = [self._lock_note(), *self._build_rows(entries)]
+    for title, spec in subs:
+      try:
+        page = _widget_factory(spec) if isinstance(spec, str) else Scroller([self._lock_note(), *self._build_rows(spec)], line_separator=True, spacing=0)
+      except Exception:
         continue
-      lock = ListItemSP(title="Driving settings are locked while onroad", title_color=LOCK_COLOR)
-      lock.set_visible(lambda: not ui_state.is_offroad())
-      idx = len(self._pages)
-      self._pages.append((section, Scroller([lock, *rows], line_separator=True, spacing=0)))
-      summary = ", ".join(e["title"] for e in entries[:4] if self._key_ok(e)) + (", ..." if len(rows) > 4 else "")
-      row = button_item(section, "OPEN", summary, callback=lambda i=idx: self._open_page(i))   # stock row (draws icons)
-      row.set_icon(SECTION_ICONS.get(section))
-      main_items.append(row)
-    self._main = Scroller(main_items, line_separator=True, spacing=0)
-
-  def _open_page(self, idx):
-    if not self._main.scroll_panel.is_touch_valid():
-      return
-    self._refresh()
-    self._page = idx
-    self._pages[idx][1].show_event()
-
-  def _close_page(self):
-    self._page = None
+      idx = len(self._subs)
+      self._subs.append((title, page))
+      summary = ", ".join(e["title"] for e in spec[:4]) + (", ..." if len(spec) > 4 else "") if not isinstance(spec, str) else ""
+      items.append(button_item(title, "OPEN", summary or None, callback=lambda i=idx: self._open_subpage(i)))
+    self._main = Scroller(items, line_separator=True, spacing=0)
 
   # --- building ---
+  @staticmethod
+  def _lock_note():
+    note = ListItemSP(title="Driving settings are locked while onroad", title_color=LOCK_COLOR)
+    note.set_visible(lambda: not ui_state.is_offroad())
+    return note
+
+  def _build_rows(self, entries):
+    rows = []
+    for e in entries:
+      if not self._key_ok(e):
+        continue
+      try:
+        row = self._make_row(e)
+      except Exception:
+        continue  # never let one bad entry take down the UI
+      rows.append(row)
+      self._rows.append((e, row))
+    return rows
+
   def _key_ok(self, e) -> bool:
     if e["kind"] == "flag":
       return os.path.isdir(FLAG_DIR)
@@ -227,6 +261,10 @@ class QuickSettingsLayout(Widget):
     def fn():
       if not e.get("onroad", False) and not ui_state.is_offroad():
         return False
+      if e.get("restart") and ui_state.engaged:
+        return False
+      if e.get("needs_long") and ui_state.CP is not None and not ui_state.has_longitudinal_control:
+        return False
       req = e.get("requires")
       if req and not self._is_on(req):
         return False
@@ -237,15 +275,18 @@ class QuickSettingsLayout(Widget):
     return fn
 
   def _is_on(self, key) -> bool:
-    for e, _ in self._rows:
-      if e["key"] == key and e["kind"] == "flag":
-        return os.path.exists(os.path.join(FLAG_DIR, key))
+    if any(e["key"] == key and e["kind"] == "flag" for e in ALL_ENTRIES):
+      return os.path.exists(os.path.join(FLAG_DIR, key))
     return self._params.get_bool(key)
 
   def _make_row(self, e) -> ListItemSP:
     k, en = e["kind"], self._enabled_fn(e)
-    if k == "bool":
-      row = toggle_item_sp(e["title"], e.get("desc"), param=e["key"], enabled=en)
+    if k == "bool" and e.get("confirm"):
+      row = toggle_item_sp(e["title"], e.get("desc"), initial_state=self._params.get_bool(e["key"]), enabled=en,
+                           callback=lambda state, e=e: self._confirm_toggle(e, state))
+    elif k == "bool":
+      cb = (lambda state: self._params.put_bool("OnroadCycleRequested", True)) if e.get("restart") else None
+      row = toggle_item_sp(e["title"], e.get("desc"), param=e["key"], enabled=en, callback=cb)
     elif k == "flag":
       path = os.path.join(FLAG_DIR, e["key"])
       row = toggle_item_sp(e["title"], e.get("desc"), initial_state=os.path.exists(path), enabled=en,
@@ -261,6 +302,19 @@ class QuickSettingsLayout(Widget):
       row = option_item_sp(e["title"], e["key"], e["lo"], e["hi"], e.get("desc"), value_change_step=e.get("step", 1), enabled=en,
                            use_float_scaling=e.get("scale", False), label_callback=e.get("label"))
     return row
+
+  def _confirm_toggle(self, e, state):
+    """Stock Experimental Mode behaviour: confirm the first time it is turned on."""
+    if state and not self._params.get_bool(e["key"] + "Confirmed"):
+      def done(result):
+        if result == DialogResult.CONFIRM:
+          self._params.put_bool(e["key"], True)
+          self._params.put_bool(e["key"] + "Confirmed", True)
+        else:
+          self._refresh()
+      gui_app.set_modal_overlay(ConfirmDialog(f"<h1>{e['title']}</h1><br><p>{e.get('desc', '')}</p>", "Enable", rich=True), callback=done)
+    else:
+      self._params.put_bool(e["key"], state)
 
   @staticmethod
   def _set_flag(path, state):
@@ -294,17 +348,45 @@ class QuickSettingsLayout(Widget):
       except Exception:
         pass
 
+  # --- sub-pages ---
+  def _open_subpage(self, idx):
+    if not self._main.scroll_panel.is_touch_valid():
+      return
+    self.open_subpage(idx)
+
+  def open_subpage(self, idx_or_title):
+    idx = idx_or_title if isinstance(idx_or_title, int) else next((i for i, (t, _) in enumerate(self._subs) if t == idx_or_title), None)
+    if idx is None:
+      return
+    self._refresh()
+    self._sub = idx
+    self._subs[idx][1].show_event()
+
+  def close_subpage(self):
+    if self._sub is not None:
+      self._subs[self._sub][1].hide_event()
+    self._sub = None
+    self._refresh()
+
   def _render(self, rect):
-    if self._page is None:
+    if self._sub is None:
       self._main.render(rect)
       return
-    title, scroller = self._pages[self._page]
+    title, page = self._subs[self._sub]
     self._back.set_position(rect.x, rect.y + 20)
     self._back.render()
     rl.draw_text_ex(self._title_font, title, rl.Vector2(rect.x + 450, rect.y + 35), 70, 0, rl.WHITE)
-    scroller.render(rl.Rectangle(rect.x, rect.y + 140, rect.width, rect.height - 140))
+    page.render(rl.Rectangle(rect.x, rect.y + 140, rect.width, rect.height - 140))
 
   def show_event(self):
-    self._page = None
+    self._sub = None
     self._refresh()
     self._main.show_event()
+
+  def hide_event(self):
+    if self._sub is not None:
+      self._subs[self._sub][1].hide_event()
+
+
+# kept so older imports keep working
+QuickSettingsLayout = lambda: SectionLayout("General")  # noqa: E731

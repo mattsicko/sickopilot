@@ -25,3 +25,10 @@ Not in git (device/data state, re-apply after AGNOS updates):
 - Nav data in `/data/nav` (built on the home server with `tools/nav_build/`).
 
 `tools/nav_build/` = data build + install scripts, `tools/scripts/` = drive analysis.
+
+## 10. Matt Menu is the settings menu (2026-12-03)
+The settings sidebar is the Matt Menu: General, Steering (sub-pages Lane Change & Blinker, Torque Tuning), Cruise (sub-page Speed Limit),
+Navigation (+ map on/off), Display, Recording (sub-page Firehose), then stock Device, Network, Vehicle, Models, Maps (OSM), Software, Developer.
+Removed: Toggles (all of it now in sections, with the stock Experimental Mode confirmation, longitudinal check and restart-locks ported),
+Firehose as its own page, and the empty Steering/Cruise/Visuals/Display/Trips stubs. Jumps to removed pages redirect (Toggles -> General,
+Firehose -> Recording > Firehose). Settings open on General. Duplicate copyparty toggle removed from Developer.

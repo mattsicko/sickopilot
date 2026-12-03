@@ -36,9 +36,9 @@ class _EmptyPanel(Widget):
   def _render(self, rect):
     pass
 try:
-  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.quick import QuickSettingsLayout
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.quick import SectionLayout
 except Exception:
-  QuickSettingsLayout = _EmptyPanel
+  SectionLayout = lambda section: _EmptyPanel()  # noqa: E731
 try:
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.navigation import NavigationLayout
 except Exception:
@@ -61,7 +61,8 @@ OP.PanelType = IntEnum(  # type: ignore
     "NAVIGATION",
     "TRIPS",
     "VEHICLE",
-    "QUICK",  # LOCAL PATCH
+    "QUICK",  # LOCAL PATCH: Matt Menu "General"
+    "RECORDING",  # LOCAL PATCH: Matt Menu "Recording & Data"
   ],
   start=0,
 )
@@ -103,7 +104,11 @@ class NavButton(Widget):
       content_x,
       rect.y + (OP.NAV_BTN_HEIGHT - text_size.y) / 2
     )
-    rl.draw_text_ex(self.parent._font_medium, self.panel_info.name, text_pos, 55, 0, text_color)
+    size = 55  # LOCAL PATCH: shrink labels that would run past the sidebar
+    while size > 38 and measure_text_cached(self.parent._font_medium, self.panel_info.name, size).x > rect.x + OP.SIDEBAR_WIDTH - 15 - content_x:
+      size -= 2
+    text_pos.y = rect.y + (OP.NAV_BTN_HEIGHT - measure_text_cached(self.parent._font_medium, self.panel_info.name, size).y) / 2
+    rl.draw_text_ex(self.parent._font_medium, self.panel_info.name, text_pos, size, 0, text_color)
 
     # Store button rect for click detection
     self.panel_info.button_rect = rect
@@ -121,27 +126,37 @@ class SettingsLayoutSP(OP.SettingsLayout):
     wifi_manager = WifiManager()
     wifi_manager.set_active(False)
 
+    # LOCAL PATCH (sickopilot): the sidebar IS the Matt Menu. Five sections are built from quick.py's catalog; the rest
+    # are the stock pages. Toggles (all in General/Cruise/Display/Recording), Firehose (Recording & Data sub-page),
+    # sunnylink and the empty Steering/Cruise/Visuals/Display/Trips stubs are gone; jumps to them are redirected.
+    _ic = "../../sunnypilot/selfdrive/assets/offroad/"
     self._panels = {
-      OP.PanelType.QUICK: PanelInfo(tr_noop("Matt Menu"), QuickSettingsLayout(),  # LOCAL PATCH
-                                    icon="../../sunnypilot/selfdrive/assets/offroad/icon_toggle.png"),
-      OP.PanelType.NAVIGATION: PanelInfo(tr_noop("Navigation"), NavigationLayout(),  # LOCAL PATCH
-                                         icon="../../sunnypilot/selfdrive/assets/offroad/icon_map.png"),
-      OP.PanelType.DEVICE: PanelInfo(tr_noop("Device"), DeviceLayoutSP(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_home.png"),
+      OP.PanelType.QUICK: PanelInfo(tr_noop("General"), SectionLayout("General"), icon=_ic + "icon_toggle.png"),
+      OP.PanelType.STEERING: PanelInfo(tr_noop("Steering"), SectionLayout("Steering"), icon=_ic + "icon_lateral.png"),
+      OP.PanelType.CRUISE: PanelInfo(tr_noop("Cruise"), SectionLayout("Cruise & Speed"), icon="icons/speed_limit.png"),
+      OP.PanelType.NAVIGATION: PanelInfo(tr_noop("Navigation"), NavigationLayout(), icon=_ic + "icon_map.png"),
+      OP.PanelType.DISPLAY: PanelInfo(tr_noop("Display"), SectionLayout("Display & Alerts"), icon=_ic + "icon_display.png"),
+      OP.PanelType.RECORDING: PanelInfo(tr_noop("Recording"), SectionLayout("Recording & Data"), icon=_ic + "icon_firehose.png"),
+      OP.PanelType.DEVICE: PanelInfo(tr_noop("Device"), DeviceLayoutSP(), icon=_ic + "icon_home.png"),
       OP.PanelType.NETWORK: PanelInfo(tr_noop("Network"), NetworkUISP(wifi_manager), icon="icons/network.png"),
-      # OP.PanelType.SUNNYLINK removed (LOCAL PATCH, sickopilot)
-      OP.PanelType.TOGGLES: PanelInfo(tr_noop("Toggles"), TogglesLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_toggle.png"),
-      OP.PanelType.SOFTWARE: PanelInfo(tr_noop("Software"), SoftwareLayoutSP(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_software.png"),
-      OP.PanelType.MODELS: PanelInfo(tr_noop("Models"), ModelsLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_models.png"),
-      OP.PanelType.STEERING: PanelInfo(tr_noop("Steering"), SteeringLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_lateral.png"),
-      OP.PanelType.CRUISE: PanelInfo(tr_noop("Cruise"), CruiseLayout(), icon="icons/speed_limit.png"),
-      OP.PanelType.VISUALS: PanelInfo(tr_noop("Visuals"), VisualsLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_visuals.png"),
-      OP.PanelType.DISPLAY: PanelInfo(tr_noop("Display"), DisplayLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_display.png"),
-      OP.PanelType.OSM: PanelInfo(tr_noop("OSM"), OSMLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_map.png"),
-      OP.PanelType.TRIPS: PanelInfo(tr_noop("Trips"), TripsLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_trips.png"),
-      OP.PanelType.VEHICLE: PanelInfo(tr_noop("Vehicle"), VehicleLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_vehicle.png"),
-      OP.PanelType.FIREHOSE: PanelInfo(tr_noop("Firehose"), FirehoseLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_firehose.png"),
+      OP.PanelType.VEHICLE: PanelInfo(tr_noop("Vehicle"), VehicleLayout(), icon=_ic + "icon_vehicle.png"),
+      OP.PanelType.MODELS: PanelInfo(tr_noop("Models"), ModelsLayout(), icon=_ic + "icon_models.png"),
+      OP.PanelType.OSM: PanelInfo(tr_noop("Maps"), OSMLayout(), icon=_ic + "icon_map.png"),
+      OP.PanelType.SOFTWARE: PanelInfo(tr_noop("Software"), SoftwareLayoutSP(), icon=_ic + "icon_software.png"),
       OP.PanelType.DEVELOPER: PanelInfo(tr_noop("Developer"), DeveloperLayoutSP(), icon="icons/shell.png"),
     }
+    self._current_panel = OP.PanelType.QUICK  # LOCAL PATCH: open on General
+
+  def set_current_panel(self, panel_type):
+    # LOCAL PATCH (sickopilot): Firehose (setup prompt) -> Recording & Data > Firehose; other removed pages -> General
+    sub = None
+    if panel_type == OP.PanelType.FIREHOSE:
+      panel_type, sub = OP.PanelType.RECORDING, "Firehose"
+    if panel_type not in self._panels:
+      panel_type = OP.PanelType.QUICK
+    super().set_current_panel(panel_type)
+    if sub and hasattr(self._panels[panel_type].instance, "open_subpage"):
+      self._panels[panel_type].instance.open_subpage(sub)
 
   def _draw_sidebar(self, rect: rl.Rectangle):
     rl.draw_rectangle_rec(rect, OP.SIDEBAR_COLOR)
@@ -174,6 +189,15 @@ class SettingsLayoutSP(OP.SettingsLayout):
 
     # Store close button rect for click detection
     self._close_btn_rect = close_btn_rect
+
+    # LOCAL PATCH (sickopilot): menu title beside the close button
+    tx = close_btn_rect.x + close_btn_rect.width + 30
+    room = rect.x + rect.width - tx - 20
+    size = 60
+    while size > 36 and measure_text_cached(self._font_medium, "Matt Menu", size).x > room:
+      size -= 2
+    th = measure_text_cached(self._font_medium, "Matt Menu", size)
+    rl.draw_text_ex(self._font_medium, "Matt Menu", rl.Vector2(tx, close_btn_rect.y + (close_btn_rect.height - th.y) / 2), size, 0, rl.WHITE)
 
     # Navigation buttons with scroller
     if not self._nav_items:
