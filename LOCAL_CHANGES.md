@@ -48,3 +48,10 @@ Not ported: post-blinker delay, torque tune presets, camera offset, Plan+ / late
 Lead Car Info defaults to Speed (written as 2 when unset). Label redesigned for reading while driving: 80 px bold number +
 small unit on a dark rounded badge with a light outline (was 40 px white text with a thin shadow). Lead speed shown in true
 speed (divided by TRUE_SPEED_FACTOR) to match the corrected speedometer.
+
+## 13. Adjacent-lane speeds + red when slower (2026-12-03)
+Display only. adjacent_leads.py reads raw radar tracks (liveTracks, added to the UI SubMaster) + model lane lines and badges
+the nearest moving (>2 m/s, 4-90 m) target in each neighbouring lane (own lane line to 1.1 lane widths beyond), smaller badge
+above the car. Any speed badge (lead or adjacent) turns red when that car is >1 mph slower than you (hysteresis 0.45 mph).
+On by default; Matt Menu > Display > Adjacent Lane Speeds (inverted flag file adjacent_speeds_off). Fails closed per session.
+Needs TSS2 radar tracks on the RAV4 - verify liveTracks has points on the first drive.

@@ -57,6 +57,9 @@ class ModelRenderer(Widget):
     from openpilot.selfdrive.ui.sunnypilot.onroad.rainbow_path import RainbowPath
     self._chevron_metrics = ChevronMetrics()
     self._rainbow_path = RainbowPath()
+    from openpilot.selfdrive.ui.sunnypilot.onroad.adjacent_leads import AdjacentLeads
+    self._adjacent_leads = AdjacentLeads()
+    self._adjacent_broken = False
 
     # Initialize ModelPoints objects
     self._path = ModelPoints()
@@ -138,6 +141,14 @@ class ModelRenderer(Widget):
           self._chevron_metrics.draw_lead_status(sm, radar_state, self._rect, self._lead_vehicles)
         except Exception:
           pass
+
+    if ui_state.adjacent_speeds and not self._adjacent_broken:  # LOCAL PATCH: adjacent-lane speeds (display only)
+      try:
+        self._adjacent_leads.draw(sm, self, self._rect)
+      except Exception:
+        self._adjacent_broken = True  # disable for this session, keep the driving view alive
+        from openpilot.common.swaglog import cloudlog
+        cloudlog.exception("sickopilot: adjacent speeds disabled")
 
   def _update_raw_points(self, model):
     """Update raw 3D points from model data"""

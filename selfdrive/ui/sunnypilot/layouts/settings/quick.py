@@ -148,6 +148,9 @@ CATALOG = [
          desc="Arc at the bottom of the screen showing how hard sickopilot is steering."),
     dict(kind="flag", key="accel_bar", title="Acceleration Bar", onroad=True,
          desc="Bar on the left edge: green when accelerating, red when braking."),
+    dict(kind="flag", key="adjacent_speeds_off", invert=True, title="Adjacent Lane Speeds", onroad=True,
+         desc="Small speed badges on the nearest car in the lane to your left and right (from the car's radar). "
+              "Red when that car is slower than you."),
     dict(kind="enum", key="ChevronInfo", title="Lead Car Info", onroad=True, buttons=["Off", "Distance", "Speed", "Time", "All"],
          desc="Badge under the marker for the car ahead: its speed (default, true speed like the speedometer), distance, and/or time to reach it."),
     dict(kind="bool", key="RainbowMode", title="Rainbow Path", onroad=True, desc="Draw the predicted path as an animated rainbow."),
@@ -320,8 +323,9 @@ class SectionLayout(Widget):
       row = toggle_item_sp(e["title"], e.get("desc"), param=e["key"], enabled=en, callback=cb)
     elif k == "flag":
       path = os.path.join(FLAG_DIR, e["key"])
-      row = toggle_item_sp(e["title"], e.get("desc"), initial_state=os.path.exists(path), enabled=en,
-                           callback=lambda state, p=path: self._set_flag(p, state))
+      inv = e.get("invert", False)  # invert: file present = feature OFF (default on)
+      row = toggle_item_sp(e["title"], e.get("desc"), initial_state=os.path.exists(path) != inv, enabled=en,
+                           callback=lambda state, p=path, inv=inv: self._set_flag(p, state != inv))
     elif k == "enum":
       row = multiple_button_item_sp(e["title"], e.get("desc", ""), e["buttons"], param=e["key"],
                                     button_width=max(220, min(300, 1500 // len(e["buttons"]))))
@@ -365,7 +369,7 @@ class SectionLayout(Widget):
         if k == "bool":
           a.set_state(self._params.get_bool(e["key"]))
         elif k == "flag":
-          a.set_state(os.path.exists(os.path.join(FLAG_DIR, e["key"])))
+          a.set_state(os.path.exists(os.path.join(FLAG_DIR, e["key"])) != e.get("invert", False))
         elif k == "enum":
           a.selected_button = int(self._params.get(e["key"], return_default=True) or 0)
         elif k == "map":

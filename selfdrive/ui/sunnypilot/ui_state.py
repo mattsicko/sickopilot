@@ -42,6 +42,7 @@ class UIStateSP:
       "modelManagerSP", "selfdriveStateSP", "longitudinalPlanSP", "backupManagerSP",
       "gpsLocation", "liveTorqueParameters", "carStateSP", "liveMapDataSP", "carParamsSP", "liveDelay",
       "navInstruction", "navRoute",  # LOCAL PATCH: offline navigation
+      "liveTracks",  # LOCAL PATCH: adjacent-lane speeds (raw radar tracks, display only)
     ]
 
     self.sunnylink_state = SunnylinkState()
@@ -60,6 +61,7 @@ class UIStateSP:
     self.standstill_timer: bool = False
     self.torque_bar: bool = False
     self.turn_signals: bool = False
+    self.adjacent_speeds: bool = True
     self._sp_initialized: bool = False
 
   def update(self) -> None:
@@ -90,6 +92,7 @@ class UIStateSP:
       self.road_name_toggle = _flag("road_name")
       self.rocket_fuel = _flag("accel_bar")
       self.torque_bar = _flag("steering_arc")
+      self.adjacent_speeds = not _flag("adjacent_speeds_off")  # on unless switched off
     except Exception:
       pass  # never let a bad param break the UI
     if not self._sp_initialized:
