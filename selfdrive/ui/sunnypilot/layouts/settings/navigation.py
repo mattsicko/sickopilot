@@ -12,6 +12,8 @@ from openpilot.system.ui.widgets import Widget, DialogResult
 from openpilot.system.ui.widgets.list_view import button_item, text_item
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 
+from openpilot.selfdrive.ui.sunnypilot.onroad.nav_map import _ascii
+
 API = "http://127.0.0.1:8082"
 N_RESULTS, N_FAV, N_RECENT = 8, 8, 8
 
@@ -48,15 +50,15 @@ class NavigationLayout(Widget):
                   "Results come from the offline Northeast map.", callback=self._on_search, enabled=stopped),
       button_item("Stop Navigation", "STOP", callback=lambda: self._bg(lambda: _http("/api/stop", {})),
                   enabled=lambda: self._status.get("state") in ("routing", "navigating", "rerouting", "arrived", "error")),
-      text_item("Phone page", lambda: f"http://{self._ip}:8082" if self._ip else "—",
+      text_item("Phone page", lambda: f"http://{self._ip}:8082" if self._ip else "-",
                 "Open this on your phone (same Wi-Fi or the comma hotspot) to search and send destinations."),
     ]
     self._msg_item = text_item(lambda: self._msg, "")
     self._msg_item.set_visible(lambda: bool(self._msg))
     items.append(self._msg_item)
-    for lst, n, title in (("results", N_RESULTS, None), ("favorites", N_FAV, "★ "), ("recent", N_RECENT, "↺ ")):
+    for lst, n, title in (("results", N_RESULTS, None), ("favorites", N_FAV, "Favorite: "), ("recent", N_RECENT, "Recent: ")):
       for i in range(n):
-        it = button_item(lambda l=lst, i=i, t=title: (t or "") + self._entry(l, i).get("label", ""), "GO",
+        it = button_item(lambda l=lst, i=i, t=title: _ascii((t or "") + self._entry(l, i).get("label", "")), "GO",
                          callback=lambda l=lst, i=i: self._go(self._entry(l, i)), enabled=stopped)
         it.set_visible(lambda l=lst, i=i: bool(self._entry(l, i)))
         items.append(it)
@@ -71,11 +73,11 @@ class NavigationLayout(Widget):
     if not self._status:
       return "Navigation service not running"
     if st in ("navigating", "rerouting"):
-      return f"→ {self._status.get('label', '')}"
+      return _ascii(f"Navigating to {self._status.get('label', '')}")
     if st == "routing":
-      return f"Routing to {self._status.get('label', '')}…"
+      return _ascii(f"Routing to {self._status.get('label', '')}...")
     if st == "arrived":
-      return f"Arrived: {self._status.get('label', '')}"
+      return _ascii(f"Arrived: {self._status.get('label', '')}")
     if st == "error":
       return "Couldn't route: " + self._status.get("error", "")[:60]
     return "Not navigating"
@@ -83,7 +85,7 @@ class NavigationLayout(Widget):
   def _status_value(self):
     s = self._status
     if s.get("state") in ("navigating", "rerouting") and "remaining_m" in s:
-      return f"{_fmt_mi(s['remaining_m'])} · {int(s.get('eta_s', 0) // 60)} min"
+      return f"{_fmt_mi(s['remaining_m'])}, {int(s.get('eta_s', 0) // 60)} min"
     return "" if s.get("gps", True) else "no GPS"
 
   # ---------- actions ----------
@@ -101,11 +103,11 @@ class NavigationLayout(Widget):
   def _on_search(self):
     def cb(result, text):
       if result == DialogResult.CONFIRM and text.strip():
-        self._msg = f"Searching “{text.strip()}”…"
+        self._msg = _ascii(f"Searching \"{text.strip()}\"...")
         self._results = []
         def done(r):
           self._results = r[:N_RESULTS]
-          self._msg = "" if self._results else f"No offline results for “{text.strip()}” (try the phone page when online)"
+          self._msg = "" if self._results else _ascii(f"No offline results for \"{text.strip()}\" (try the phone page when online)")
         self._bg(lambda: _http("/api/search?q=" + urllib.parse.quote(text.strip())), done)
     InputDialogSP("Search destination", "Address, place or business", callback=cb).show()
 
@@ -113,7 +115,7 @@ class NavigationLayout(Widget):
     if not e:
       return
     self._results = []
-    self._msg = f"Routing to {e.get('label', '')}…"
+    self._msg = _ascii(f"Routing to {e.get('label', '')}...")
     self._bg(lambda: _http("/api/go", {"lat": e["lat"], "lon": e["lon"], "label": e.get("label", "")}),
              lambda r: setattr(self, "_msg", ""))
 

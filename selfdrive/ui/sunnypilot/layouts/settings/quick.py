@@ -39,7 +39,7 @@ def _offroad_minutes(m):
 
 def _speed_offset_label(v):
   t = int(ui_state.params.get("SpeedLimitOffsetType", return_default=True) or 0)
-  return "—" if t == 0 else (f"{v}%" if t == 2 else f"{v:+d} " + ("km/h" if ui_state.params.get_bool("IsMetric") else "mph"))
+  return "-" if t == 0 else (f"{v}%" if t == 2 else f"{v:+d} " + ("km/h" if ui_state.params.get_bool("IsMetric") else "mph"))
 
 
 ALC_TIMER = {0: -1, 1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 6: 5}
@@ -79,7 +79,7 @@ CATALOG = [
     dict(kind="bool", key="TorqueParamsOverrideEnabled", title="Manual Real-Time Tuning", requires="CustomTorqueParams",
          desc="Use the fixed values below instead of learned ones."),
     dict(kind="range", key="TorqueParamsOverrideLatAccelFactor", title="Lateral Accel Factor", requires="CustomTorqueParams",
-         lo=1, hi=500, step=1, scale=True, desc="m/s² per unit torque."),
+         lo=1, hi=500, step=1, scale=True, desc="m/s^2 per unit torque."),
     dict(kind="range", key="TorqueParamsOverrideFriction", title="Friction", requires="CustomTorqueParams",
          lo=1, hi=100, step=1, scale=True, desc="Friction compensation."),
   ]),

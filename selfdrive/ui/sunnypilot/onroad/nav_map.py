@@ -14,8 +14,8 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 
-ROADS_DB = "/data/nav/roads.sqlite"
-FLAG_MAP = "/data/panda_fw/nav_map_enabled"
+ROADS_DB = os.getenv("NAV_ROADS_DB", "/data/nav/roads.sqlite")         # env overrides = desktop preview
+FLAG_MAP = os.getenv("NAV_MAP_FLAG", "/data/panda_fw/nav_map_enabled")
 TILE = 0.02
 MAP_HZ = 4.0
 BG = rl.Color(18, 22, 28, 255)
@@ -39,6 +39,13 @@ def _tri(a, b, c, col):
   # raylib needs counter-clockwise order; draw both windings so orientation never matters
   rl.draw_triangle(a, b, c, col)
   rl.draw_triangle(a, c, b, col)
+
+
+def _ascii(t):
+  # the UI font only has basic Latin; swap common typographic characters
+  for a, b in (("\u2014", "-"), ("\u2013", "-"), ("\u2019", "'"), ("\u2018", "'"), ("\u201c", '"'), ("\u201d", '"'), ("\u2026", "..."), ("\u00b7", "|")):
+    t = t.replace(a, b)
+  return t.encode("ascii", "replace").decode()
 
 
 def _fmt_dist(m, metric):
@@ -130,6 +137,7 @@ class NavView:
     try:
       self._render(rect)
     except Exception:
+      import traceback; traceback.print_exc()
       self._broken = True   # never crash the UI because of the map
 
   def _render(self, rect):
@@ -235,7 +243,7 @@ class NavView:
     self._arrow(box.x + 95, box.y + bh / 2, 110, ni.maneuverType, ni.maneuverModifier, rl.WHITE)
     tx = box.x + 190
     rl.draw_text_ex(self._font, _fmt_dist(ni.maneuverDistance, metric), rl.Vector2(tx, box.y + 22), 74, 0, rl.WHITE)
-    street = ni.maneuverPrimaryText or ""
+    street = _ascii(ni.maneuverPrimaryText or "")
     maxw = box.width - (tx - box.x) - 20
     while street and measure_text_cached(self._font_med, street, 50).x > maxw:
       street = street[:-2]
@@ -253,6 +261,6 @@ class NavView:
     eta = datetime.datetime.fromtimestamp(now + ni.timeRemaining, LOCAL_TZ) if LOCAL_TZ else datetime.datetime.fromtimestamp(now + ni.timeRemaining)
     mins = int(round(ni.timeRemaining / 60))
     left = f"{mins} min" if mins < 60 else f"{mins // 60} h {mins % 60} min"
-    txt = f"{eta.strftime('%-I:%M %p')}   ·   {left}   ·   {_fmt_dist(ni.distanceRemaining, metric)}"
+    txt = f"{eta.strftime('%-I:%M %p')}   |   {left}   |   {_fmt_dist(ni.distanceRemaining, metric)}"
     sz = measure_text_cached(self._font_med, txt, 48)
     rl.draw_text_ex(self._font_med, txt, rl.Vector2(box.x + (box.width - sz.x) / 2, box.y + (fh - sz.y) / 2), 48, 0, rl.WHITE)
