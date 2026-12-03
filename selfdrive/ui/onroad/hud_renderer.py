@@ -8,6 +8,18 @@ from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 
+# LOCAL: show true (GPS) speed instead of Toyota dash-matched speed.
+# Wheel speed reads high by this factor vs GPS (measured 2026-12-03, drive 000000a7: 1.0113).
+# Override by writing a number to /data/panda_fw/true_speed_factor; re-measure after tire changes.
+def _load_true_speed_factor() -> float:
+  try:
+    with open("/data/panda_fw/true_speed_factor") as f:
+      v = float(f.read().strip())
+      return v if 0.9 < v < 1.1 else 1.0113
+  except Exception:
+    return 1.0113
+TRUE_SPEED_FACTOR = _load_true_speed_factor()
+
 # Constants
 SET_SPEED_NA = 255
 KM_TO_MILE = 0.621371
@@ -91,12 +103,16 @@ class HudRenderer(Widget):
     self.is_cruise_set = 0 < self.set_speed < SET_SPEED_NA
     self.is_cruise_available = self.set_speed != -1
 
+    # LOCAL: display the true (GPS) speed the planner actually targets: carState.vCruise is in
+    # wheel-speed km/h, so divide by the wheel/GPS factor. Sentinel logic above is unchanged.
+    if self.is_cruise_set and 0 < car_state.vCruise < SET_SPEED_NA:
+      self.set_speed = car_state.vCruise / TRUE_SPEED_FACTOR
+
     if self.is_cruise_set and not ui_state.is_metric:
       self.set_speed *= KM_TO_MILE
 
-    v_ego_cluster = car_state.vEgoCluster
-    self.v_ego_cluster_seen = self.v_ego_cluster_seen or v_ego_cluster != 0.0
-    v_ego = v_ego_cluster if self.v_ego_cluster_seen else car_state.vEgo
+    # LOCAL: true speed = wheel speed corrected to GPS (ignore Toyota's dash-matched vEgoCluster)
+    v_ego = car_state.vEgo / TRUE_SPEED_FACTOR
     speed_conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
     self.speed = max(0.0, v_ego * speed_conversion)
 
