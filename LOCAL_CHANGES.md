@@ -55,3 +55,8 @@ the nearest moving (>2 m/s, 4-90 m) target in each neighbouring lane (own lane l
 above the car. Any speed badge (lead or adjacent) turns red when that car is >1 mph slower than you (hysteresis 0.45 mph).
 On by default; Matt Menu > Display > Adjacent Lane Speeds (inverted flag file adjacent_speeds_off). Fails closed per session.
 Needs TSS2 radar tracks on the RAV4 - verify liveTracks has points on the first drive.
+
+## 14. Panda firmware pin now in git (2026-12-03)
+The panda submodule points at github.com/mattsicko/panda branch sickopilot (6823073): ships the known-good comma 3 F4
+firmware from sunnypilot staging-tici 1f7233cb (sig 1eb681e4..., same file as /data/panda_fw/panda_f4_sp0.10.1.bin.signed)
+and constants.py F4 app_fn points at it. The /data/panda_fw constants.py hand patch is no longer needed after the switch.
