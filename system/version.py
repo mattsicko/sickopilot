@@ -145,7 +145,7 @@ class BuildMetadata:
 
   @property
   def channel_type(self) -> str:
-    if self.channel.endswith("-tici"):
+    if self.channel.endswith("-tici") or self.channel.startswith("sickopilot"):  # LOCAL PATCH: sickopilot is a comma 3 (tici) branch
       return "tici"
     elif self.development_channel:
       return "development"
