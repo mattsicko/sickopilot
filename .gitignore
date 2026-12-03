@@ -103,3 +103,6 @@ Pipfile
 !.idea/customTargets.xml
 !.idea/tools/*
 !.run/*
+
+# desktop UI preview output
+tools/local/preview/
