@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>comma nav</title>
+<style>
+  :root { --bg:#0b0d10; --card:#161a20; --line:#262c35; --txt:#e8ecf1; --dim:#8b95a3; --acc:#00c8c8; --warn:#ffaa3c; --bad:#ff5a5a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:16px/1.35 -apple-system,system-ui,Segoe UI,Roboto,sans-serif; }
+  header { position:sticky; top:0; background:var(--bg); padding:12px 14px 8px; border-bottom:1px solid var(--line); z-index:2; }
+  h1 { font-size:17px; margin:0 0 8px; letter-spacing:.3px; } h1 span { color:var(--acc); }
+  #q { width:100%; font-size:18px; padding:12px 14px; border-radius:12px; border:1px solid var(--line); background:var(--card); color:var(--txt); outline:none; }
+  #q:focus { border-color:var(--acc); }
+  #status { margin:10px 14px; padding:12px 14px; border-radius:12px; background:var(--card); border:1px solid var(--line); }
+  #status.nav { border-color:var(--acc); }
+  #status .big { font-size:18px; font-weight:600; } #status .sub { color:var(--dim); font-size:14px; margin-top:2px; }
+  .row { display:flex; gap:8px; margin-top:10px; }
+  button { font:inherit; border:0; border-radius:10px; padding:10px 14px; background:#232a33; color:var(--txt); }
+  button.go { background:var(--acc); color:#001414; font-weight:700; } button.stop { background:var(--bad); color:#fff; font-weight:700; }
+  section { margin:6px 14px 18px; } section h2 { font-size:13px; text-transform:uppercase; letter-spacing:1px; color:var(--dim); margin:14px 2px 6px; }
+  .item { display:flex; align-items:center; gap:10px; padding:12px; border-bottom:1px solid var(--line); }
+  .item .t { flex:1; min-width:0; } .item .l { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .item .m { color:var(--dim); font-size:13px; } .star { background:none; font-size:20px; padding:4px 6px; color:var(--dim); } .star.on { color:#ffd34d; }
+  .empty { color:var(--dim); padding:10px 2px; font-size:14px; }
+  .tag { font-size:11px; padding:1px 6px; border-radius:6px; background:#26313b; color:var(--dim); margin-left:6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>comma <span>nav</span></h1>
+  <input id="q" type="search" placeholder="Search address or place…" autocomplete="off" autocapitalize="off" spellcheck="false">
+</header>
+<div id="status">Connecting to comma…</div>
+<section id="results"></section>
+<section><h2>Favorites</h2><div id="favs"></div></section>
+<section><h2>Recent</h2><div id="recent"></div></section>
+<script>
+const $ = s => document.querySelector(s);
+let st = {}, favs = {favorites: [], recent: []}, timer = null, seq = 0;
+
+const fmtDist = m => m == null ? "" : (m < 160 ? Math.round(m * 3.281 / 10) * 10 + " ft" : (m / 1609.34).toFixed(m < 16000 ? 1 : 0) + " mi");
+const fmtTime = s => { s = Math.round(s / 60); return s < 60 ? s + " min" : Math.floor(s / 60) + " h " + (s % 60) + " min"; };
+const esc = s => (s || "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const api = (p, body) => fetch(p, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {}).then(r => r.json());
+
+function renderStatus() {
+  const s = $("#status");
+  if (!st.state) { s.className = ""; s.textContent = "Can't reach the comma."; return; }
+  const gps = st.gps ? "" : ' <span class="tag">no GPS fix yet</span>';
+  if (st.state === "navigating" || st.state === "rerouting") {
+    s.className = "nav";
+    s.innerHTML = `<div class="big">${esc(st.next || "")}</div>
+      <div class="sub">in ${fmtDist(st.to_next_m)} · ${fmtDist(st.remaining_m)} left · ${fmtTime(st.eta_s || 0)}${st.state === "rerouting" ? " · rerouting…" : ""}</div>
+      <div class="sub">→ ${esc(st.label)}</div><div class="row"><button class="stop" onclick="stopNav()">Stop navigation</button></div>`;
+  } else if (st.state === "routing") {
+    s.className = "nav"; s.innerHTML = `<div class="big">Routing to ${esc(st.label)}…</div><div class="sub">${st.gps ? "calculating" : "waiting for GPS fix"}</div>
+      <div class="row"><button class="stop" onclick="stopNav()">Cancel</button></div>`;
+  } else if (st.state === "arrived") {
+    s.className = ""; s.innerHTML = `<div class="big">Arrived: ${esc(st.label)}</div><div class="row"><button onclick="stopNav()">Done</button></div>`;
+  } else if (st.state === "error") {
+    s.className = ""; s.innerHTML = `<div class="big" style="color:var(--bad)">Couldn't route</div><div class="sub">${esc(st.error)}</div>
+      <div class="row"><button onclick="stopNav()">Clear</button></div>`;
+  } else {
+    s.className = ""; s.innerHTML = `<div class="big">Where to?</div><div class="sub">Not navigating${gps}${st.geocoder ? "" : ' <span class="tag">offline search not installed</span>'}</div>`;
+  }
+}
+
+function isFav(x) { return favs.favorites.some(f => f.label === x.label); }
+function itemHtml(x, i, list) {
+  const meta = [x.kind && x.kind !== "addr" ? x.kind : "", x.dist_km != null ? (x.dist_km * 0.621).toFixed(x.dist_km < 16 ? 1 : 0) + " mi" : "", x.online ? "online" : ""].filter(Boolean).join(" · ");
+  return `<div class="item"><button class="star ${isFav(x) ? "on" : ""}" onclick="toggleFav('${list}',${i})">★</button>
+    <div class="t"><div class="l">${esc(x.label)}</div>${meta ? `<div class="m">${esc(meta)}</div>` : ""}</div>
+    <button class="go" onclick="goTo('${list}',${i})">Go</button></div>`;
+}
+let lists = {results: [], favs: [], recent: []};
+function renderList(id, key, arr, emptyMsg) {
+  lists[key] = arr;
+  $(id).innerHTML = arr.length ? arr.map((x, i) => itemHtml(x, i, key)).join("") : (emptyMsg ? `<div class="empty">${emptyMsg}</div>` : "");
+}
+function renderFavs() {
+  renderList("#favs", "favs", favs.favorites, "Tap ★ on a result to save it.");
+  renderList("#recent", "recent", favs.recent, "No recent destinations.");
+}
+
+async function onlineSearch(q) {
+  if (!navigator.onLine) return [];
+  try {
+    let u = `https://photon.komoot.io/api/?limit=6&q=${encodeURIComponent(q)}`;
+    if (st.pos) u += `&lat=${st.pos[0]}&lon=${st.pos[1]}`;
+    const r = await fetch(u, {signal: AbortSignal.timeout(4000)}).then(r => r.json());
+    return (r.features || []).map(f => {
+      const p = f.properties, c = f.geometry.coordinates;
+      const addr = [p.housenumber, p.street].filter(Boolean).join(" ");
+      const lab = [p.name && p.name !== addr ? p.name : "", addr, p.city || p.town || p.village || "", p.state || ""].filter(Boolean).join(", ");
+      return {label: lab, lat: c[1], lon: c[0], online: true};
+    });
+  } catch (e) { return []; }
+}
+
+async function search(q) {
+  const my = ++seq;
+  if (q.trim().length < 2) { $("#results").innerHTML = ""; return; }
+  const local = await api(`/api/search?q=${encodeURIComponent(q)}`).catch(() => []);
+  if (my !== seq) return;
+  const weak = !local.length || local.every(x => /street only/.test(x.label));
+  renderList("#results", "results", local, weak ? "Searching online…" : "");
+  if (weak && q.trim().length >= 4) {
+    const on = await onlineSearch(q);
+    if (my !== seq) return;
+    renderList("#results", "results", local.concat(on), local.length || on.length ? "" : "No results.");
+  }
+}
+$("#q").addEventListener("input", e => { clearTimeout(timer); timer = setTimeout(() => search(e.target.value), 250); });
+
+async function goTo(list, i) {
+  const x = lists[list][i];
+  await api("/api/go", {lat: x.lat, lon: x.lon, label: x.label});
+  $("#q").value = ""; $("#results").innerHTML = ""; window.scrollTo(0, 0);
+  setTimeout(refresh, 300);
+}
+async function stopNav() { await api("/api/stop", {}); refresh(); }
+async function toggleFav(list, i) {
+  const x = lists[list][i];
+  favs.favorites = isFav(x) ? favs.favorites.filter(f => f.label !== x.label) : favs.favorites.concat([{label: x.label, lat: x.lat, lon: x.lon}]);
+  await api("/api/favorites", {favorites: favs.favorites});
+  renderFavs(); if (list === "results") search($("#q").value);
+}
+async function refresh() {
+  try { st = await api("/api/status"); } catch (e) { st = {}; }
+  renderStatus();
+}
+(async () => {
+  try { favs = await api("/api/favorites"); } catch (e) {}
+  renderFavs(); refresh(); setInterval(refresh, 2000);
+})();
+</script>
+</body>
+</html>

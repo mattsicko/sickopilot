@@ -6,6 +6,11 @@ from openpilot.selfdrive.ui.layouts.sidebar import Sidebar, SIDEBAR_WIDTH
 from openpilot.selfdrive.ui.layouts.home import HomeLayout
 from openpilot.selfdrive.ui.layouts.settings.settings import SettingsLayout, PanelType
 from openpilot.selfdrive.ui.onroad.augmented_road_view import AugmentedRoadView
+try:  # LOCAL PATCH: offline navigation map (falls back to no map if anything is missing)
+  from openpilot.selfdrive.ui.sunnypilot.onroad.nav_map import NavView
+except Exception:
+  NavView = None
+NAV_MAP_FRACTION = 0.5
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.ui.widgets import Widget
 from openpilot.selfdrive.ui.layouts.onboarding import OnboardingWindow
@@ -32,6 +37,10 @@ class MainLayout(Widget):
 
     # Initialize layouts
     self._layouts = {MainState.HOME: HomeLayout(), MainState.SETTINGS: SettingsLayout(), MainState.ONROAD: AugmentedRoadView()}
+    try:  # LOCAL PATCH
+      self._nav_view = NavView() if NavView is not None else None
+    except Exception:
+      self._nav_view = None
 
     self._sidebar_rect = rl.Rectangle(0, 0, 0, 0)
     self._content_rect = rl.Rectangle(0, 0, 0, 0)
@@ -108,4 +117,10 @@ class MainLayout(Widget):
       self._sidebar.render(self._sidebar_rect)
 
     content_rect = self._content_rect if self._sidebar.is_visible else self._rect
+    # LOCAL PATCH: while navigating onroad, camera view on the left, map on the right
+    if self._current_mode == MainState.ONROAD and self._nav_view is not None and self._nav_view.active():
+      cam_w = content_rect.width * (1 - NAV_MAP_FRACTION)
+      self._layouts[self._current_mode].render(rl.Rectangle(content_rect.x, content_rect.y, cam_w, content_rect.height))
+      self._nav_view.render(rl.Rectangle(content_rect.x + cam_w, content_rect.y, content_rect.width - cam_w, content_rect.height))
+      return
     self._layouts[self._current_mode].render(content_rect)

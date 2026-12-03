@@ -52,6 +52,10 @@ def not_long_maneuver(started: bool, params: Params, CP: car.CarParams) -> bool:
 def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and not ublox_available()
 
+def nav_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # LOCAL PATCH: offline navigation daemon runs only once /data/nav is installed
+  return os.path.exists("/data/nav/valhalla.json")
+
 def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
   return True
 
@@ -179,6 +183,7 @@ procs += [
   # mapd
   NativeProcess("mapd", Paths.mapd_root(), ["bash", "-c", f"{MAPD_PATH} > /dev/null 2>&1"], mapd_ready),
   PythonProcess("mapd_manager", "sunnypilot.mapd.mapd_manager", always_run),
+  PythonProcess("navd", "sunnypilot.navd.navd", nav_ready),  # LOCAL PATCH: offline navigation
 
   # locationd
   NativeProcess("locationd_llk", "sunnypilot/selfdrive/locationd", ["./locationd"], only_onroad),

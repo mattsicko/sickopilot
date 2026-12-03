@@ -49,6 +49,10 @@ ACC_LONG = {1: 1, 2: 5, 3: 10}
 
 # (section, [entries]); entry keys: kind, key, title, desc, onroad (allowed while driving), requires (param that must be on)
 CATALOG = [
+  ("Navigation", [
+    dict(kind="flag", key="nav_map_enabled", title="Show Map While Navigating", onroad=True,
+         desc="Split the driving screen (camera left, map right) while a route is active. Set destinations in the Navigation panel or on the phone page."),
+  ]),
   ("Steering", [
     dict(kind="bool", key="Mads", title="MADS (Modular Assistive Driving)",
          desc="Steering can be engaged on its own with the LKAS/MADS button, independent of cruise."),
