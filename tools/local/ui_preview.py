@@ -35,6 +35,7 @@ from openpilot.system.version import terms_version, training_version
 p = Params()
 p.put("HasAcceptedTerms", terms_version); p.put("CompletedTrainingVersion", training_version)
 p.put("DongleId", "0000000000000000"); p.put_bool("IsMetric", False)
+p.put("UpdaterCurrentDescription", "2025.003.000 / sickopilot / c1203fa / Dec 03")
 
 from openpilot.system.ui.lib.application import gui_app
 if not SHOW:

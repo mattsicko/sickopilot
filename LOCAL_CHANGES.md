@@ -1,4 +1,8 @@
-# Local changes (mattsicko branch)
+# sickopilot
+
+sickopilot = Matt's customized sunnypilot (github.com/mattsicko/sickopilot, branch `sickopilot`).
+
+## Local changes
 
 Based on sunnypilot `sync-20251218-tici` @ 5ac1602 (0.10.3), for a **comma 3** in a Toyota RAV4 TSS2.
 Newer sunnypilot releases dropped comma 3 support (AR0231 camera driver, STM32F4 panda), so this branch stays on 0.10.3.
@@ -8,8 +12,9 @@ Newer sunnypilot releases dropped comma 3 support (AR0231 camera driver, STM32F4
 | 1 | MADS border colours in the raylib UI (lateral-only = cyan, long-only = purple) | `selfdrive/ui/ui_state.py`, `selfdrive/ui/onroad/augmented_road_view.py` | — |
 | 2 | True (GPS) speed + planner set speed in the HUD (÷1.0113) | `selfdrive/ui/onroad/hud_renderer.py` | factor in `/data/panda_fw/true_speed_factor` |
 | 3 | NNLC: restore 0.10.1 constant torque PID gains (kp 1.0, ki 0.3) — 0.10.3 double-counts low-speed gain | `selfdrive/controls/lib/latcontrol_torque.py` | `rm /data/panda_fw/nnlc_legacy_pid` |
-| 4 | Quick Settings panel (all working settings in one place) | `selfdrive/ui/sunnypilot/layouts/settings/quick.py`, `settings.py` | — |
+| 4 | Matt Menu (quick settings: all working settings in one place) | `selfdrive/ui/sunnypilot/layouts/settings/quick.py`, `settings.py` | — |
 | 5 | Offline navigation: navd (Valhalla + SQLite geocoder, phone page :8082), split-screen map, Navigation panel | `sunnypilot/navd/`, `selfdrive/ui/sunnypilot/onroad/nav_map.py`, `.../settings/navigation.py`, `selfdrive/ui/layouts/main.py`, `selfdrive/ui/sunnypilot/ui_state.py`, `system/manager/process_config.py` | navd runs only if `/data/nav/valhalla.json` exists; map: `/data/panda_fw/nav_map_enabled` |
+| 7 | Display name "sickopilot" (home screen + every translated UI string; internal names stay sunnypilot) | `system/ui/lib/multilang.py`, `selfdrive/ui/layouts/home.py` | - |
 | 6 | Panda: use the 0.10.1 F4 firmware (branch firmware hangs once car CAN starts) | `panda` submodule → mattsicko/panda | — (pending) |
 
 Not in git (device/data state, re-apply after AGNOS updates):

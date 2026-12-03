@@ -5,6 +5,14 @@ import gettext
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.swaglog import cloudlog
 
+# LOCAL PATCH (sickopilot): display-only rename. Internal names (code folders, params, remotes) stay "sunnypilot".
+BRAND = "sickopilot"
+
+
+def _brand(text: str) -> str:
+  return text.replace("sunnypilot", BRAND).replace("Sunnypilot", BRAND.capitalize()) if text else text
+
+
 try:
   from openpilot.common.params import Params
 except ImportError:
@@ -61,10 +69,10 @@ class Multilang:
     self.setup()
 
   def tr(self, text: str) -> str:
-    return self._translation.gettext(text)
+    return _brand(self._translation.gettext(text))
 
   def trn(self, singular: str, plural: str, n: int) -> str:
-    return self._translation.ngettext(singular, plural, n)
+    return _brand(self._translation.ngettext(singular, plural, n))
 
   def _load_languages(self):
     with LANGUAGES_FILE.open(encoding='utf-8') as f:
