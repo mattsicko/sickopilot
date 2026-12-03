@@ -122,7 +122,7 @@ class SettingsLayoutSP(OP.SettingsLayout):
     wifi_manager.set_active(False)
 
     self._panels = {
-      OP.PanelType.QUICK: PanelInfo(tr_noop("Quick Settings"), QuickSettingsLayout(),  # LOCAL PATCH
+      OP.PanelType.QUICK: PanelInfo(tr_noop("Matt Menu"), QuickSettingsLayout(),  # LOCAL PATCH
                                     icon="../../sunnypilot/selfdrive/assets/offroad/icon_toggle.png"),
       OP.PanelType.NAVIGATION: PanelInfo(tr_noop("Navigation"), NavigationLayout(),  # LOCAL PATCH
                                          icon="../../sunnypilot/selfdrive/assets/offroad/icon_map.png"),
