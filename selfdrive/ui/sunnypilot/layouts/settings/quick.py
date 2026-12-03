@@ -149,7 +149,7 @@ CATALOG = [
     dict(kind="flag", key="accel_bar", title="Acceleration Bar", onroad=True,
          desc="Bar on the left edge: green when accelerating, red when braking."),
     dict(kind="enum", key="ChevronInfo", title="Lead Car Info", onroad=True, buttons=["Off", "Distance", "Speed", "Time", "All"],
-         desc="Show distance, speed and/or time-to-reach under the marker for the car ahead."),
+         desc="Badge under the marker for the car ahead: its speed (default, true speed like the speedometer), distance, and/or time to reach it."),
     dict(kind="bool", key="RainbowMode", title="Rainbow Path", onroad=True, desc="Draw the predicted path as an animated rainbow."),
   ]),
   ("Screen & Brightness", [

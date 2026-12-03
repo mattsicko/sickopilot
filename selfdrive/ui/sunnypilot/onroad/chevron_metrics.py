@@ -61,70 +61,57 @@ class ChevronMetrics:
     self._render_text_lines(text_lines, chevron_x, chevron_y, sz, rect)
 
   @staticmethod
-  def _build_text_lines(d_rel: float, v_rel: float, v_ego: float) -> list[str]:
-    """Build text lines based on chevron info setting"""
-    text_lines = []
-
-    # Distance
-    if ui_state.chevron_metrics == ChevronOptions.DISTANCE_ONLY or ui_state.chevron_metrics == ChevronOptions.ALL:
-      val = max(0.0, d_rel)
-      unit = "m" if ui_state.is_metric else "ft"
-      if not ui_state.is_metric:
-        val *= 3.28084
-      text_lines.append(f"{val:.0f} {unit}")
-
-    # Speed
-    if ui_state.chevron_metrics == ChevronOptions.SPEED_ONLY or ui_state.chevron_metrics == ChevronOptions.ALL:
-      multiplier = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
-      val = max(0.0, (v_rel + v_ego) * multiplier)
-      unit = "km/h" if ui_state.is_metric else "mph"
-      text_lines.append(f"{val:.0f} {unit}")
-
-    # Time to collision
-    if ui_state.chevron_metrics == ChevronOptions.TTC_ONLY or ui_state.chevron_metrics == ChevronOptions.ALL:
+  def _build_text_lines(d_rel: float, v_rel: float, v_ego: float) -> list[tuple[str, str]]:
+    """(value, unit) per enabled metric. LOCAL PATCH: speeds in true speed, same as our speedometer."""
+    try:
+      from openpilot.selfdrive.ui.onroad.hud_renderer import TRUE_SPEED_FACTOR
+    except Exception:
+      TRUE_SPEED_FACTOR = 1.0
+    opt = ui_state.chevron_metrics
+    lines = []
+    if opt in (ChevronOptions.SPEED_ONLY, ChevronOptions.ALL):
+      mult = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
+      lines.append((f"{max(0.0, (v_rel + v_ego) / TRUE_SPEED_FACTOR * mult):.0f}", "km/h" if ui_state.is_metric else "mph"))
+    if opt in (ChevronOptions.DISTANCE_ONLY, ChevronOptions.ALL):
+      val = max(0.0, d_rel) * (1.0 if ui_state.is_metric else 3.28084)
+      lines.append((f"{val:.0f}", "m" if ui_state.is_metric else "ft"))
+    if opt in (ChevronOptions.TTC_ONLY, ChevronOptions.ALL):
       val = (d_rel / v_ego) if (d_rel > 0 and v_ego > 0) else 0.0
-      ttc_text = f"{val:.1f} s" if (0 < val < 200) else "---"
-      text_lines.append(ttc_text)
+      lines.append((f"{val:.1f}", "s") if 0 < val < 200 else ("---", ""))
+    return lines
 
-    return text_lines
+  def _render_text_lines(self, text_lines, chevron_x: float, chevron_y: float, sz: float, rect: rl.Rectangle):
+    """LOCAL PATCH (sickopilot): readable badge - big bold number + small unit on a dark rounded pill."""
+    if not hasattr(self, "_font_num"):
+      self._font_num = gui_app.font(FontWeight.BOLD)
+      self._font_unit = gui_app.font(FontWeight.SEMI_BOLD)
+    num_size, unit_size, gap, pad_x, pad_y, spacing, margin = 80, 40, 10, 28, 8, 12, 20
+    a = self._lead_status_alpha
 
-  def _render_text_lines(self, text_lines: list[str], chevron_x: float, chevron_y: float,
-                         sz: float, rect: rl.Rectangle):
-    """Render text lines with proper centering and positioning"""
-    font_size = 40
-    line_height = 50
-    margin = 20
+    # measure every badge first so they can be stacked and kept on screen
+    badges = []
+    for value, unit in text_lines:
+      nv = measure_text_cached(self._font_num, value, num_size, 0)
+      uv = measure_text_cached(self._font_unit, unit, unit_size, 0) if unit else rl.Vector2(0, 0)
+      w = nv.x + (gap + uv.x if unit else 0) + 2 * pad_x
+      badges.append((value, unit, nv, uv, w, nv.y + 2 * pad_y))
+    total_h = sum(b[5] for b in badges) + spacing * (len(badges) - 1)
 
-    text_y = chevron_y + sz + 15
-    total_height = len(text_lines) * line_height
+    y = chevron_y + sz + 15
+    if y + total_h > rect.y + rect.height - margin:  # no room below the chevron: put it above
+      y = max(rect.y + margin, chevron_y - 15 - total_h)
 
-    # Adjust Y position if text would go off screen
-    if text_y + total_height > rect.height - margin:
-      y_max = min(chevron_y, rect.height - margin)
-      text_y = y_max - 15 - total_height
-      text_y = max(margin, text_y)
-
-    alpha = int(255 * self._lead_status_alpha)
-    text_color = rl.Color(255, 255, 255, alpha)
-    shadow_color = rl.Color(0, 0, 0, int(200 * self._lead_status_alpha))
-
-    for i, line in enumerate(text_lines):
-      y = int(text_y + (i * line_height))
-      if y + line_height > rect.height - margin:
-        break
-
-      # Measure actual text width for proper centering
-      text_size = measure_text_cached(self._font, line, font_size, 0)
-      text_width = text_size.x
-
-      # Center the text horizontally on the chevron
-      x = int(chevron_x - text_width / 2)
-      x = int(np.clip(x, margin, rect.width - text_width - margin))
-
-      # Draw shadow
-      rl.draw_text_ex(self._font, line, rl.Vector2(x + 2, y + 2), font_size, 0, shadow_color)
-      # Draw text
-      rl.draw_text_ex(self._font, line, rl.Vector2(x, y), font_size, 0, text_color)
+    for value, unit, nv, uv, w, h in badges:
+      x = float(np.clip(chevron_x - w / 2, rect.x + margin, rect.x + rect.width - w - margin))
+      box = rl.Rectangle(x, y, w, h)
+      rl.draw_rectangle_rounded(box, 0.5, 12, rl.Color(0, 0, 0, int(190 * a)))
+      rl.draw_rectangle_rounded_lines_ex(box, 0.5, 12, 3, rl.Color(255, 255, 255, int(90 * a)))
+      tx = x + pad_x
+      rl.draw_text_ex(self._font_num, value, rl.Vector2(tx, y + pad_y), num_size, 0, rl.Color(255, 255, 255, int(255 * a)))
+      if unit:  # unit sits on the number's baseline
+        rl.draw_text_ex(self._font_unit, unit, rl.Vector2(tx + nv.x + gap, y + pad_y + nv.y - uv.y - 6), unit_size, 0,
+                        rl.Color(255, 255, 255, int(200 * a)))
+      y += h + spacing
 
   def draw_lead_status(self, sm, radar_state, rect, lead_vehicles):
     lead_one = radar_state.leadOne

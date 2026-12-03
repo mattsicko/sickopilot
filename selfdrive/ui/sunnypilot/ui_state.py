@@ -75,9 +75,9 @@ class UIStateSP:
     try:
       self.blindspot = self.params.get_bool("BlindSpot")
       ci = self.params.get("ChevronInfo")
-      if ci is None:  # never set: save Off so the menu matches (stock default 4 = All would switch it on unasked)
-        self.params.put("ChevronInfo", 0)
-        ci = 0
+      if ci is None:  # never set: default to lead-car speed (user choice 2026-12-03); stock default would be All
+        self.params.put("ChevronInfo", 2)
+        ci = 2
       self.chevron_metrics = ci
       self.custom_interactive_timeout = self.params.get("InteractivityTimeout") or 0
       self.hide_v_ego_ui = self.params.get_bool("HideVEgoUI")

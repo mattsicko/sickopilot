@@ -43,3 +43,8 @@ accel_bar in /data/panda_fw. ChevronInfo is written as 0 (off) if unset (stock d
 Every extra is wrapped so a failure disables only that extra. Also: gui_app.texture(flip_x=), mici TorqueBar updated to the
 2026 version (scale/always args), Developer UI buttons fixed (Off/Right/Bottom/Right+Bottom; Bottom was missing).
 Not ported: post-blinker delay, torque tune presets, camera offset, Plan+ / lateral maneuver mode, Toyota SNG hack.
+
+## 12. Lead-car speed badge (2026-12-03)
+Lead Car Info defaults to Speed (written as 2 when unset). Label redesigned for reading while driving: 80 px bold number +
+small unit on a dark rounded badge with a light outline (was 40 px white text with a thin shadow). Lead speed shown in true
+speed (divided by TRUE_SPEED_FACTOR) to match the corrected speedometer.
