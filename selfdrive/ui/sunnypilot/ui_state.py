@@ -21,7 +21,8 @@ class UIStateSP:
     self.sunnylink_state = SunnylinkState()
 
   def update(self) -> None:
-    self.sunnylink_state.start()
+    # self.sunnylink_state.start()  # LOCAL PATCH (sickopilot): sunnylink removed, don't poll its servers
+    pass
 
   def update_params(self) -> None:
     CP_SP_bytes = self.params.get("CarParamsSPPersistent")

@@ -206,4 +206,9 @@ if os.path.exists("../../third_party/copyparty/copyparty-sfx.py"):
   copyparty_args += ["-q"]
   procs += [NativeProcess("copyparty-sfx", "third_party/copyparty", ["./copyparty-sfx.py", *copyparty_args], and_(only_offroad, use_copyparty))]
 
+# LOCAL PATCH (sickopilot): sunnylink removed - none of its services run (remote access, registration,
+# stats, settings backup, uploader). Delete names from this set to bring one back.
+SICKOPILOT_DISABLED = {"manage_sunnylinkd", "sunnylink_registration_manager", "statsd_sp", "backup_manager", "sunnylink_uploader"}
+procs = [p for p in procs if p.name not in SICKOPILOT_DISABLED]
+
 managed_processes = {p.name: p for p in procs}
