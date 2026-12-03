@@ -66,3 +66,13 @@ Round magnifying-glass button on the home header and on the driving screen (left
 Tap -> Settings > Navigation with the destination keyboard already up. Enabled only when parked/stopped (<0.5 m/s),
 dimmed while moving. From the driving screen, picking GO returns to the driving view. nav_search.py (button + handler);
 MainLayout registers the handler; HudRendererSP.user_interacting includes it so taps do not toggle the sidebar.
+
+## 16. Learned curve speed (2026-12-03)
+sunnypilot/selfdrive/controls/lib/smart_cruise_control/curve_learned.py. Flag file curve_learned (Matt Menu > Cruise, under SCC-Vision):
+replaces SCC-V target. Capacity = lateral accel at full torque, learned per speed band from torqueState (|actualLateralAccel|/|output| at
+output>=0.45), seeded from torqued latAccelFactor, saved to FLAG_DIR/curve_capacity.json. Slows only if the model curve ahead needs
+>85% of capacity, with a 1.0 m/s^2 braking profile, and only if seen 4 frames running. Flag off = shadow: cloudlog event curve_learned
+whenever either controller limits. plannerd now subscribes to liveTorqueParameters.
+
+## 17. tici branch check (2026-12-03)
+system/version.py: channel names starting with sickopilot count as tici (otherwise Offroad_TiciSupport blocks onroad on the comma 3).

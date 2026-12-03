@@ -111,6 +111,11 @@ CATALOG = [
          desc="Let the model switch automatically between ACC and Experimental mode."),
     dict(kind="bool", key="SmartCruiseControlVision", title="Smart Cruise Control – Vision",
          desc="Slow down for curves ahead using the camera's predicted path."),
+    dict(kind="flag", key="curve_learned", title="Curve Speed: Learned Steering Limit", onroad=True,
+         requires="SmartCruiseControlVision",
+         desc="Replaces the vision curve rule above: only slows when the curve ahead needs more than 85% of what this "
+              "car's steering has been learned to hold, and ignores one-frame blips. Off = stock rule (new one still "
+              "logs what it would have done)."),
     dict(kind="bool", key="SmartCruiseControlMap", title="Smart Cruise Control – Map",
          desc="Slow down for curves ahead using offline OpenStreetMap data (downloaded in OSM panel)."),
     dict(kind="bool", key="CustomAccIncrementsEnabled", title="Custom ACC Speed Increments",

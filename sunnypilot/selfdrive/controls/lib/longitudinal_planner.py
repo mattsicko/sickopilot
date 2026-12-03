@@ -8,6 +8,8 @@ See the LICENSE.md file in the root directory for more details.
 from cereal import messaging, custom
 from opendbc.car import structs
 from openpilot.common.constants import CV
+from openpilot.common.swaglog import cloudlog
+VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.VisionState  # LOCAL PATCH
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
 from openpilot.sunnypilot.selfdrive.controls.lib.dec.dec import DynamicExperimentalController
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
@@ -27,6 +29,12 @@ class LongitudinalPlannerSP:
     self.resolver = SpeedLimitResolver()
     self.dec = DynamicExperimentalController(CP, mpc)
     self.scc = SmartCruiseControl()
+    # LOCAL PATCH (sickopilot): curve speed from learned steering capability (flag curve_learned; shadow otherwise)
+    try:
+      from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.curve_learned import CurveSpeedLearned
+      self.curve = CurveSpeedLearned(CP)
+    except Exception:
+      self.curve = None
     self.resolver = SpeedLimitResolver()
     self.sla = SpeedLimitAssist(CP, CP_SP)
     self.generation = int(model_bundle.generation) if (model_bundle := get_active_bundle()) else None
@@ -57,6 +65,16 @@ class LongitudinalPlannerSP:
 
     # Smart Cruise Control
     self.scc.update(sm, long_enabled, long_override, v_ego, a_ego, v_cruise)
+    vision_v, vision_a = self.scc.vision.output_v_target, self.scc.vision.output_a_target
+    if self.curve is not None:
+      try:
+        self.curve.update(sm, long_enabled, long_override, v_ego, a_ego)
+        self.curve.shadow_log(v_ego, v_cruise, self.scc.vision.is_active, vision_v)
+        if self.curve.enabled:
+          vision_v, vision_a = self.curve.output_v_target, self.curve.output_a_target
+      except Exception:
+        cloudlog.exception("curve_learned failed; using stock SCC-V")
+        self.curve = None
 
     # Speed Limit Resolver
     self.resolver.update(v_ego, sm)
@@ -68,7 +86,7 @@ class LongitudinalPlannerSP:
 
     targets = {
       LongitudinalPlanSource.cruise: (v_cruise, a_ego),
-      LongitudinalPlanSource.sccVision: (self.scc.vision.output_v_target, self.scc.vision.output_a_target),
+      LongitudinalPlanSource.sccVision: (vision_v, vision_a),
       LongitudinalPlanSource.sccMap: (self.scc.map.output_v_target, self.scc.map.output_a_target),
       LongitudinalPlanSource.speedLimitAssist: (self.sla.output_v_target, self.sla.output_a_target),
     }
@@ -105,6 +123,9 @@ class LongitudinalPlannerSP:
     sccVision = smartCruiseControl.vision
     sccVision.state = self.scc.vision.state
     sccVision.vTarget = float(self.scc.vision.output_v_target)
+    if self.curve is not None and self.curve.enabled:  # LOCAL PATCH: report the learned controller instead
+      sccVision.state = VisionState.turning if self.curve.active else VisionState.enabled
+      sccVision.vTarget = float(self.curve.output_v_target)
     sccVision.aTarget = float(self.scc.vision.output_a_target)
     sccVision.currentLateralAccel = float(self.scc.vision.current_lat_acc)
     sccVision.maxPredictedLateralAccel = float(self.scc.vision.max_pred_lat_acc)
