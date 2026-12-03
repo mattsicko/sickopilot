@@ -31,6 +31,10 @@ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cruise import CruiseLayo
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.visuals import VisualsLayout
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import DisplayLayout
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.developer import DeveloperLayoutSP
+try:  # LOCAL PATCH: Quick Settings panel; fall back to an empty panel if it fails to load
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.quick import QuickSettingsLayout
+except Exception:
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.navigation import NavigationLayout as QuickSettingsLayout
 
 # from openpilot.selfdrive.ui.sunnypilot.layouts.settings.navigation import NavigationLayout
 
@@ -50,6 +54,7 @@ OP.PanelType = IntEnum(  # type: ignore
     "NAVIGATION",
     "TRIPS",
     "VEHICLE",
+    "QUICK",  # LOCAL PATCH
   ],
   start=0,
 )
@@ -110,6 +115,8 @@ class SettingsLayoutSP(OP.SettingsLayout):
     wifi_manager.set_active(False)
 
     self._panels = {
+      OP.PanelType.QUICK: PanelInfo(tr_noop("Quick Settings"), QuickSettingsLayout(),  # LOCAL PATCH
+                                    icon="../../sunnypilot/selfdrive/assets/offroad/icon_toggle.png"),
       OP.PanelType.DEVICE: PanelInfo(tr_noop("Device"), DeviceLayoutSP(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_home.png"),
       OP.PanelType.NETWORK: PanelInfo(tr_noop("Network"), NetworkUISP(wifi_manager), icon="icons/network.png"),
       OP.PanelType.SUNNYLINK: PanelInfo(tr_noop("sunnylink"), SunnylinkLayout(), icon="icons/wifi_strength_full.png"),
