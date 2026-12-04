@@ -30,7 +30,7 @@ EXPAND = _opt("--expand")   # Matt Menu section: sub-page title
 SETS = _opt("--set", "")
 FLAGS = [f for f in _opt("--flags", "").split(",") if f]
 DEMO, STOPPED = "--demo" in sys.argv, "--stopped" in sys.argv
-for f in ("road_name", "steering_arc", "accel_bar", "smart_curve", "lane_center"):
+for f in ("road_name", "steering_arc", "accel_bar", "smart_curve", "lane_center", "limit_speed"):
   fp = os.path.join(os.environ["SP_FLAG_DIR"], f)
   if f in FLAGS: open(fp, "w").close()
   elif os.path.exists(fp): os.remove(fp)
@@ -62,7 +62,8 @@ from openpilot.selfdrive.ui.layouts.main import MainLayout, MainState
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 pm = messaging.PubMaster(["deviceState", "pandaStates", "driverStateV2", "carState", "gpsLocationExternal",
-                          "navInstruction", "navRoute", "selfdriveState", "liveMapDataSP"])
+                          "navInstruction", "navRoute", "selfdriveState", "liveMapDataSP", "carControl", "longitudinalPlanSP"])
+PEDAL_ACCEL = {"gas": 0.6, "brake": -1.2, "coast": -0.2}.get(os.getenv("PREVIEW_PEDAL", "brake"), -1.2)
 
 # fake route: north on Westminster St area, Providence RI -> turn right in 0.2 mi
 ROUTE = [(41.8230, -71.4130), (41.8240, -71.4120), (41.8247, -71.4105), (41.8255, -71.4090), (41.8262, -71.4075),
@@ -82,7 +83,15 @@ def publish(onroad, nav):
   c_.vEgo = 0.0 if (STOPPED or not onroad) else 13.4; c_.standstill = STOPPED
   if DEMO:
     c_.leftBlinker = True; c_.rightBlindspot = True; c_.aEgo = -1.5
+    if os.getenv("PREVIEW_DANGER"):   # signalling toward the occupied blind spot
+      c_.leftBlinker = False; c_.rightBlinker = True
   pm.send("carState", cs)
+  if DEMO and os.getenv("PREVIEW_LIMIT_MPH", "45") != "0":
+    lp = messaging.new_message("longitudinalPlanSP", valid=True); r = lp.longitudinalPlanSP.speedLimit.resolver
+    r.speedLimit = float(os.getenv("PREVIEW_LIMIT_MPH", "45")) * 0.44704; r.speedLimitValid = True; pm.send("longitudinalPlanSP", lp)
+  if DEMO:
+    cc = messaging.new_message("carControl", valid=True); cc.carControl.longActive = True
+    cc.carControl.actuators.accel = PEDAL_ACCEL; pm.send("carControl", cc)
   if DEMO:
     lm = messaging.new_message("liveMapDataSP", valid=True); lm.liveMapDataSP.roadName = "Westminster Street"; pm.send("liveMapDataSP", lm)
   if nav:
