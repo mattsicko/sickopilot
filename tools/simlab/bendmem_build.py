@@ -9,6 +9,8 @@
      average; spread steering 3%, GPS 8%.
 2) all tracks -> grid of ~5 m cells x heading (mod 180 deg, 20 deg bins): per cell and pass the max |curvature|;
    across passes the median (+ number of passes)
+   passes (2026-12-04) = separate drives that measured the bend within one cell (~5-7 m) and one heading bin: drives on
+   slightly different lines land in neighbouring cells, so a per-cell count said "1 drive" on roads driven 3+ times
 3) -> /data/out/bendmem.sqlite, tiled exactly like roads.sqlite (0.02 deg), for the comma to look up along the road
      ahead. Blob per tile (zlib): N x [int32 lat*1e6, int32 lon*1e6, uint8 heading bin, uint16 |k|*1e5, uint8 passes]
 usage: bendmem_build.py [--rebuild]
@@ -131,11 +133,19 @@ def build(trs):
       cur = per_pass[key].get(route)
       if cur is None or kk > cur:
         per_pass[key][route] = float(kk)
+  nh = int(round(180.0 / HBIN))
   cells = []
   for (a, b, h), passes in per_pass.items():
     lat = a * CELL_M / M_LAT
     lon = b * CELL_M / (111320.0 * np.cos(np.radians(lat)))
-    cells.append((lat, lon, h, float(np.median(list(passes.values()))), len(passes)))
+    drives = set()
+    for da in (-1, 0, 1):
+      for db in (-1, 0, 1):
+        for dh in (-1, 0, 1):
+          q = per_pass.get((a + da, b + db, (h + dh) % nh))
+          if q:
+            drives.update(q)
+    cells.append((lat, lon, h, float(np.median(list(passes.values()))), len(drives)))
   return cells
 
 

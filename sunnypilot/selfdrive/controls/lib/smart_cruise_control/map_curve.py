@@ -87,9 +87,14 @@ REACT_T = 0.5
 A_MIN, A_OUT = -2.5, 0.6
 JERK_IN, JERK_IN_URGENT, JERK_OUT = 0.6, 1.5, 0.5
 # recorded road: camera within this x the measured bend -> 1.5-4 s camera net uses the camera/memory average (2026-12-04).
-# 0 = OFF (default; tested 1.5: Best Road turn-in braking -1.56 -> -1.16, but test drive b0 curve 14 went 2.66 -> 2.93
-# lateral where the leave-one-out memory under-read a short sharp bend). Enable after the memory peak fix.
-CAM_MEM_TRUST = float(os.getenv("MC_CAM_MEM_TRUST", "0"))
+# 1.5 (ON since the pass-count gate below): Best Road turn-in braking -1.56 -> -1.16. Without the gate, test drive b0
+# curve 14 went 2.66 -> 2.93 lateral where a one-drive memory under-read a short sharp bend. 0 = off.
+CAM_MEM_TRUST = float(os.getenv("MC_CAM_MEM_TRUST", "1.5"))
+# ...and only where the memory comes from at least this many separate drives: a bend learned from ONE drive can be
+# 30-50% off on short sharp bends (b0 @902 m / @8633 m: one pass each, driven R85/R56 vs memory R126/R74), while
+# bends with 3+ passes agree within ~5% (Best Road: R160/161/163, R112/118/123, R184/185/188).
+# Passes = separate drives within ~5-7 m (bendmem_build.py from 2026-12-04; older memories count per cell = fewer).
+CAM_MEM_MIN_PASSES = float(os.getenv("MC_CAM_MEM_MIN_PASSES", "3"))
 STAY_DECEL = 0.05                         # m/s^2: keep braking only while at least this much is still needed (2026-12-04)
 BRAKE_HORIZON_T = 8.0                     # s: bends farther than this + a PLAN_DECEL stop never ask for braking (2026-12-04)
 START_DECEL = 0.6                         # m/s^2 needed before we start acting (no long drawn-out slowdowns)
@@ -166,11 +171,15 @@ class MapCurve:
       k_sharp = np.maximum(np.abs(k20), np.abs(k50)) * SHARP_MARGIN
       k_gentle = np.abs(k20) / GENTLE_RATIO
     mem = np.zeros(len(s), dtype=bool)
+    mem_sure = np.zeros(len(s), dtype=bool)   # measured on enough separate drives to outrank the camera
     if ra.k_mem is not None and len(ra.k_mem) == len(s):
       mem = np.isfinite(ra.k_mem)
+      n_mem = getattr(ra, "n_mem", None)
+      if n_mem is not None and len(n_mem) == len(s):
+        mem_sure = mem & (n_mem >= CAM_MEM_MIN_PASSES)
       k_sharp = np.where(mem, np.nan_to_num(ra.k_mem) * MEM_SHARP, k_sharp)
       k_gentle = np.where(mem, np.nan_to_num(ra.k_mem) / MEM_GENTLE, k_gentle)
-    return (odo_fix, s, k_sharp, k_gentle, float(s[-1]), ra.ended_at_junction, ra.snap_dist, t_fix, mem)
+    return (odo_fix, s, k_sharp, k_gentle, float(s[-1]), ra.ended_at_junction, ra.snap_dist, t_fix, mem, mem_sure)
 
   def _worker(self):
     while True:
@@ -308,10 +317,11 @@ class MapCurve:
       self.reset(a_ego); return False
     odo_fix, s, k_sharp, k_gentle, path_len, ended_junction, _, _ = road[:8]
     mem = road[8] if len(road) > 8 else np.zeros(len(s), dtype=bool)
+    mem_sure = road[9] if len(road) > 9 else np.zeros(len(s), dtype=bool)
     shift = self._odo - odo_fix
     d = s - shift
     sel = d > -5.0
-    d, k_sharp, k_gentle, mem = np.maximum(d[sel], 0.0), k_sharp[sel], k_gentle[sel], mem[sel]
+    d, k_sharp, k_gentle, mem, mem_sure = np.maximum(d[sel], 0.0), k_sharp[sel], k_gentle[sel], mem[sel], mem_sure[sel]
     near_mem = d <= max(100.0, v_ego * 5.0)
     self.recorded = bool(near_mem.any() and np.mean(mem[near_mem]) >= 0.8)
     if len(d) < 4:
@@ -336,9 +346,9 @@ class MapCurve:
     # catches bends the memory smoothed), as does everything off recorded road or where the camera sees much more.
     cam_trust = np.zeros(len(cam_k), dtype=bool)
     cam_k_b = cam_k
-    if len(cam_k) and mem.any():
+    if len(cam_k) and mem_sure.any():
       k_mem_cam = np.interp(cam_d, d, k_sharp)
-      mem_cam = np.interp(cam_d, d, mem.astype(float)) >= 0.99
+      mem_cam = np.interp(cam_d, d, mem_sure.astype(float)) >= 0.99   # well-measured bends only (CAM_MEM_MIN_PASSES)
       cam_trust = (cam_d <= d[-1]) & mem_cam & (cam_k <= k_mem_cam * CAM_MEM_TRUST)
       # 1.5-4 s ahead: average with the memory (no anticipation boost); within 1.5 s the camera's own reading decides
       cam_k_b = np.where(cam_trust & (cam_t > NEAR_T), np.maximum(k_mem_cam, 0.5 * (k_mem_cam + cam_k)), cam_k)

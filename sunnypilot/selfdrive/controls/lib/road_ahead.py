@@ -119,36 +119,40 @@ class BendMemory:
         lon = arr["lon"] / 1e6
         ci = np.round(lat * M_LAT / self.CELL_M).astype(np.int64)
         cj = np.round(lon * (M_LON * np.cos(np.radians(lat))) / self.CELL_M).astype(np.int64)
-        for a, b_, h, k, la, lo in zip(ci, cj, arr["h"], arr["k"], lat, lon):
-          cells.setdefault((int(a), int(b_)), []).append((int(h), k / 1e5, float(la), float(lo)))
+        for a, b_, h, k, la, lo, n in zip(ci, cj, arr["h"], arr["k"], lat, lon, arr["n"]):
+          cells.setdefault((int(a), int(b_)), []).append((int(h), k / 1e5, float(la), float(lo), int(n)))
     self.cache[key] = cells
     if len(self.cache) > self.cap:
       self.cache.popitem(last=False)
     return cells
 
-  def lookup(self, lats, lons, bearings_deg):
-    """|curvature| remembered at each point (NaN where that road was never driven in that direction)."""
+  def lookup(self, lats, lons, bearings_deg, with_passes=False):
+    """|curvature| remembered at each point (NaN where that road was never driven in that direction).
+    with_passes: also return how many separate drives that reading comes from (0 where none)."""
     out = np.full(len(lats), np.nan)
+    passes = np.zeros(len(lats), dtype=np.int32)
     if self.db is None:
-      return out
+      return (out, passes) if with_passes else out
     for i, (la, lo, br) in enumerate(zip(lats, lons, bearings_deg)):
       m_lon = M_LON * math.cos(math.radians(la))
       ci = round(la * M_LAT / self.CELL_M)
       cj = round(lo * m_lon / self.CELL_M)
       hb = int((br % 180.0) // self.HBIN)
       cells = self._tile((int((la + 90) / TILE) << 16) | int((lo + 180) / TILE))
-      best = None
+      best = None; best_n = 0
       for di in (-2, -1, 0, 1, 2):
         for dj in (-2, -1, 0, 1, 2):
-          for h, k, cla, clo in cells.get((ci + di, cj + dj), ()):
+          for h, k, cla, clo, n in cells.get((ci + di, cj + dj), ()):
             if min((h - hb) % self.NHB, (hb - h) % self.NHB) > 1:
               continue
             if math.hypot((cla - la) * M_LAT, (clo - lo) * m_lon) > self.RADIUS_M:
               continue
-            best = k if best is None else max(best, k)
+            if best is None or k > best:
+              best, best_n = k, n
       if best is not None:
         out[i] = best
-    return out
+        passes[i] = best_n
+    return (out, passes) if with_passes else out
 
 
 class RoadAhead:
@@ -161,6 +165,7 @@ class RoadAhead:
     self.ended_at_junction = False
     self.memory = BendMemory()
     self.k_mem = None             # remembered |curvature| along the path (NaN = never driven) for the last update
+    self.n_mem = None
     self.available = self.tiles.db is not None
     self._local = None        # (lat0, lon0, [xy polylines]) cached around the car
     self._last_line = None    # (line index in local set, direction) of the previous match
@@ -316,11 +321,12 @@ class RoadAhead:
     self.k_extra = {wd: smooth(wd) for wd in self.extra_smooth}
     # remembered bends along the path (from your own drives)
     self.k_mem = None
+    self.n_mem = None             # number of separate drives behind each k_mem reading
     if self.memory.available:
       clat = math.cos(math.radians(lat0))
       plat = lat0 + py / M_LAT
       plon = lon0 + px / (M_LON * clat)
       brg = np.degrees(np.arctan2(np.gradient(px), np.gradient(py))) % 360.0
-      self.k_mem = self.memory.lookup(plat, plon, brg)
+      self.k_mem, self.n_mem = self.memory.lookup(plat, plon, brg, with_passes=True)
     self.matched = True
     return s, k
