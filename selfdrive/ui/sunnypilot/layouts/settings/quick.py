@@ -114,6 +114,11 @@ CATALOG = [
          desc="Let the model switch automatically between ACC and Experimental mode."),
     dict(kind="bool", key="SmartCruiseControlVision", title="Smart Cruise Control – Vision",
          desc="Slow down for curves ahead using the camera's predicted path."),
+    dict(kind="flag", key="map_curve", title="Curve Speed: Map Look-Ahead", onroad=True,
+         requires="SmartCruiseControlVision",
+         desc="Below 55 mph: uses the offline road map to see bends 8+ seconds ahead, slows gently and early toward a "
+              "sensible speed, lets the camera fine-tune close in, and eases back up after. Falls back to the standard "
+              "camera curve control near junctions or if the map and camera disagree."),
     dict(kind="flag", key="curve_learned", title="Curve Speed: Learned Steering Limit", onroad=True,
          requires="SmartCruiseControlVision",
          desc="Replaces the vision curve rule above: only slows when the curve ahead needs more than 85% of what this "

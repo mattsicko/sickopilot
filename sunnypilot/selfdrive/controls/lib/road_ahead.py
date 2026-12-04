@@ -1,0 +1,216 @@
+"""
+LOCAL PATCH (sickopilot, 2026-12-04): road shape ahead from the offline road-lines file (no names, no routing).
+
+Data: /data/nav/roads.sqlite (0.02 deg tiles; per polyline: class byte, point count, int32 lat/lon * 1e6).
+Given a GPS fix (lat, lon, bearing), snap to the road being driven (close + same direction, sticky to the last match),
+then walk along it for up to HORIZON_M: at the end of a polyline continue on the connecting polyline that bends least
+(i.e. assume you stay on the road). Returns distances ahead and curvature (1/m) along that path.
+
+Pure python + numpy; a few ms per update. Everything here is advisory input for the curve-speed controller.
+"""
+import math
+import os
+import sqlite3
+import struct
+import zlib
+from collections import OrderedDict
+
+import numpy as np
+
+ROADS_DB = os.getenv("ROADS_DB", "/data/nav/roads.sqlite")
+TILE = 0.02
+M_LAT = 110540.0
+M_LON = 111320.0
+DRIVABLE = {0, 1, 2, 3, 4, 5, 6}
+SNAP_MAX_M = 25.0
+SNAP_HEADING_DEG = 40.0
+JOIN_M = 4.0                 # polyline ends closer than this are connected
+STEP_M = 5.0
+SMOOTH_M = 30.0              # curvature smoothing window (tuned on drive logs)
+
+
+class _Tiles:
+  def __init__(self, path=ROADS_DB, cap=48):
+    self.db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False) if os.path.exists(path) else None
+    self.cache: OrderedDict = OrderedDict()
+    self.cap = cap
+
+  def tile(self, key):
+    if key in self.cache:
+      self.cache.move_to_end(key)
+      return self.cache[key]
+    out = []
+    if self.db is not None:
+      row = self.db.execute("SELECT d FROM t WHERE k=?", (key,)).fetchone()
+      if row:
+        b = zlib.decompress(row[0]); i = 0
+        while i < len(b):
+          c, n = struct.unpack_from("<BH", b, i); i += 3
+          if c in DRIVABLE and n >= 2:
+            out.append(np.frombuffer(b, dtype="<i4", count=2 * n, offset=i).reshape(n, 2).astype(np.float64) / 1e6)
+          i += 8 * n
+    self.cache[key] = out
+    if len(self.cache) > self.cap:
+      self.cache.popitem(last=False)
+    return out
+
+  def around(self, lat, lon, radius_m):
+    dlat = radius_m / M_LAT
+    dlon = radius_m / (M_LON * max(0.2, math.cos(math.radians(lat))))
+    i0, i1 = int((lat - dlat + 90) / TILE), int((lat + dlat + 90) / TILE)
+    j0, j1 = int((lon - dlon + 180) / TILE), int((lon + dlon + 180) / TILE)
+    out = []
+    for i in range(i0, i1 + 1):
+      for j in range(j0, j1 + 1):
+        out.extend(self.tile((i << 16) | j))
+    return out
+
+
+class RoadAhead:
+  def __init__(self, path=ROADS_DB, horizon_m=450.0, smooth_m=SMOOTH_M, extra_smooth=()):
+    self.tiles = _Tiles(path)
+    self.horizon_m = horizon_m
+    self.smooth_m = smooth_m
+    self.extra_smooth = tuple(extra_smooth)
+    self.k_extra: dict = {}       # smoothing width -> curvature array for the last update
+    self.ended_at_junction = False
+    self.available = self.tiles.db is not None
+    self._local = None        # (lat0, lon0, [xy polylines]) cached around the car
+    self._last_line = None    # (line index in local set, direction) of the previous match
+    self.matched = False
+    self.snap_dist = 99.0
+
+  # ---- local ENU working set ----
+  def _xy(self, pts, lat0, lon0):
+    return np.c_[(pts[:, 1] - lon0) * M_LON * math.cos(math.radians(lat0)), (pts[:, 0] - lat0) * M_LAT]
+
+  def _ensure_local(self, lat, lon):
+    if self._local is not None:
+      lat0, lon0, _ = self._local
+      dx = (lon - lon0) * M_LON * math.cos(math.radians(lat0)); dy = (lat - lat0) * M_LAT
+      if math.hypot(dx, dy) < 0.4 * self.horizon_m:
+        return
+    lines = self.tiles.around(lat, lon, 2.2 * self.horizon_m)
+    self._local = (lat, lon, [self._xy(p, lat, lon) for p in lines])
+    self._ends = None
+    self._last_line = None
+
+  def _end_index(self):
+    if self._ends is None:
+      lines = self._local[2]
+      self._ends = np.array([[*l[0], *l[-1]] for l in lines]) if lines else np.zeros((0, 4))
+    return self._ends
+
+  # ---- snapping ----
+  def _snap(self, x, y, hdg):
+    best = None
+    lines = self._local[2]
+    hv = np.array([math.sin(hdg), math.cos(hdg)])
+    for li, l in enumerate(lines):
+      if not (l[:, 0].min() - SNAP_MAX_M <= x <= l[:, 0].max() + SNAP_MAX_M and
+              l[:, 1].min() - SNAP_MAX_M <= y <= l[:, 1].max() + SNAP_MAX_M):
+        continue
+      a = l[:-1]; d = np.diff(l, axis=0); L2 = np.maximum((d ** 2).sum(1), 1e-6)
+      t = np.clip(((x - a[:, 0]) * d[:, 0] + (y - a[:, 1]) * d[:, 1]) / L2, 0, 1)
+      px = a[:, 0] + t * d[:, 0]; py = a[:, 1] + t * d[:, 1]
+      dist = np.hypot(px - x, py - y)
+      u = d / np.sqrt(L2)[:, None]
+      cosang = u @ hv
+      for direction in (1, -1):
+        ang = np.degrees(np.arccos(np.clip(direction * cosang, -1, 1)))
+        cost = dist + 0.4 * ang
+        ok = (dist < SNAP_MAX_M) & (ang < SNAP_HEADING_DEG)
+        if not ok.any():
+          continue
+        cost = np.where(ok, cost, np.inf)
+        if self._last_line == (li, direction):
+          cost = cost - 6.0          # stick with the road already being followed
+        si = int(np.argmin(cost))
+        if best is None or cost[si] < best[0]:
+          best = (cost[si], li, direction, si, t[si], dist[si])
+    return best
+
+  # ---- follow the road ahead ----
+  def _path_ahead(self, li, direction, si, t, x, y):
+    lines = self._local[2]
+    l = lines[li]
+    p0 = l[si] + t * (l[si + 1] - l[si])
+    pts = [p0]
+    if direction == 1:
+      pts.extend(l[si + 1:])
+    else:
+      pts.extend(l[si::-1])
+    total = float(np.sum(np.hypot(*np.diff(np.array(pts), axis=0).T))) if len(pts) > 1 else 0.0
+    cur_li = li
+    visited = {li}
+    self.ended_at_junction = False
+    ends = self._end_index()
+    while total < self.horizon_m and len(pts) >= 2:
+      tip = pts[-1]; prev = pts[-2]
+      hd = math.atan2(tip[0] - prev[0], tip[1] - prev[1])
+      cand = []
+      if len(ends):
+        for col, rev in ((0, False), (2, True)):     # candidate starts at its first point, or (reversed) at its last
+          dd = np.hypot(ends[:, col] - tip[0], ends[:, col + 1] - tip[1])
+          for cj in np.where(dd < JOIN_M)[0]:
+            if cj in visited:
+              continue
+            cl = lines[cj][::-1] if rev else lines[cj]
+            if len(cl) < 2:
+              continue
+            nd = math.atan2(cl[1][0] - cl[0][0], cl[1][1] - cl[0][1])
+            turn = abs((nd - hd + math.pi) % (2 * math.pi) - math.pi)
+            cand.append((turn, cj, cl))
+      if not cand:
+        self.ended_at_junction = True     # dead end / no data: unknown beyond here
+        break
+      turn, cj, cl = min(cand, key=lambda c: c[0])
+      if turn > math.radians(75):      # only sharp turns left: road ends here (junction), stop
+        self.ended_at_junction = True
+        break
+      visited.add(cj)
+      seg = cl[1:]
+      total += float(np.sum(np.hypot(*np.diff(np.vstack([pts[-1], seg]), axis=0).T)))
+      pts.extend(seg)
+      cur_li = cj
+    return np.array(pts)
+
+  def update(self, lat, lon, bearing_deg):
+    """Returns (s, k): distance ahead (m) and signed curvature (1/m, left positive) at STEP_M spacing, or None."""
+    self.matched = False
+    if not self.available:
+      return None
+    self._ensure_local(lat, lon)
+    lat0, lon0, _ = self._local
+    x = (lon - lon0) * M_LON * math.cos(math.radians(lat0)); y = (lat - lat0) * M_LAT
+    snap = self._snap(x, y, math.radians(bearing_deg))
+    if snap is None:
+      self._last_line = None
+      return None
+    _, li, direction, si, t, dist = snap
+    self._last_line = (li, direction)
+    self.snap_dist = float(dist)
+    path = self._path_ahead(li, direction, si, t, x, y)
+    if len(path) < 3:
+      return None
+    seg = np.hypot(*np.diff(path, axis=0).T)
+    keep = np.r_[True, seg > 0.05]
+    path = path[keep]
+    d = np.r_[0, np.cumsum(np.hypot(*np.diff(path, axis=0).T))]
+    if d[-1] < 3 * STEP_M:
+      return None
+    s = np.arange(0, d[-1], STEP_M)
+    px, py = np.interp(s, d, path[:, 0]), np.interp(s, d, path[:, 1])
+    hdg = np.unwrap(np.arctan2(np.gradient(px), np.gradient(py)))
+    k_raw = -np.gradient(hdg, STEP_M)   # heading clockwise from north -> left turn = decreasing heading
+
+    def smooth(width):
+      n = max(1, int(round(width / STEP_M)))
+      if n <= 1:
+        return k_raw
+      w = np.hanning(2 * n + 1); w /= w.sum()
+      return np.convolve(np.pad(k_raw, n, mode="edge"), w, mode="valid")
+    k = smooth(self.smooth_m)
+    self.k_extra = {wd: smooth(wd) for wd in self.extra_smooth}
+    self.matched = True
+    return s, k

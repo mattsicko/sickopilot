@@ -5,12 +5,16 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
+import time
+
+import numpy as np
+
 from cereal import messaging, custom
 from opendbc.car import structs
 from openpilot.common.constants import CV
 from openpilot.common.swaglog import cloudlog
 VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.VisionState  # LOCAL PATCH
-from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
+from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.sunnypilot.selfdrive.controls.lib.dec.dec import DynamicExperimentalController
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_cruise_control import SmartCruiseControl
@@ -35,6 +39,11 @@ class LongitudinalPlannerSP:
       self.curve = CurveSpeedLearned(CP)
     except Exception:
       self.curve = None
+    try:  # LOCAL PATCH (sickopilot): back-road curve speed from offline road lines + camera (flag map_curve)
+      from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.map_curve import MapCurve
+      self.map_curve = MapCurve()
+    except Exception:
+      self.map_curve = None
     self.resolver = SpeedLimitResolver()
     self.sla = SpeedLimitAssist(CP, CP_SP)
     self.generation = int(model_bundle.generation) if (model_bundle := get_active_bundle()) else None
@@ -75,6 +84,28 @@ class LongitudinalPlannerSP:
       except Exception:
         cloudlog.exception("curve_learned failed; using stock SCC-V")
         self.curve = None
+    map_v, map_a = self.scc.map.output_v_target, self.scc.map.output_a_target
+    if self.map_curve is not None and not (self.curve is not None and self.curve.overrides_stock()):
+      try:
+        gps = sm['gpsLocationExternal'] if 'gpsLocationExternal' in sm.data else sm['gpsLocation']
+        self.map_curve.feed_gps(gps.latitude, gps.longitude, gps.bearingDeg, gps.horizontalAccuracy, gps.hasFix,
+                                time.monotonic())
+        md = sm['modelV2']
+        cam_t = np.asarray(md.orientationRate.t)
+        cam_k = np.abs(np.asarray(md.orientationRate.z)) / np.maximum(np.asarray(md.velocity.x), 1.0)
+        sel = cam_t <= 7.0
+        in_charge = self.map_curve.update(long_enabled, long_override, v_ego, a_ego, v_cruise, cam_t[sel], cam_k[sel],
+                                          abs(sm['controlsState'].curvature), self.scc.vision.max_pred_lat_acc)
+        if in_charge:  # map knows the road ahead: replaces stock vision + map curve logic
+          mc_v, mc_a = (self.map_curve.output_v_target, self.map_curve.output_a_target) if self.map_curve.active \
+            else (V_CRUISE_UNSET, a_ego)
+          if not (self.map_curve.with_stock and vision_v < mc_v):  # camera sees more curve than the map: stock may brake too
+            vision_v, vision_a = mc_v, mc_a
+          map_v, map_a = V_CRUISE_UNSET, a_ego
+        self._map_curve_log(v_ego)
+      except Exception:
+        cloudlog.exception("map_curve failed; using stock")
+        self.map_curve = None
 
     # Speed Limit Resolver
     self.resolver.update(v_ego, sm)
@@ -87,13 +118,21 @@ class LongitudinalPlannerSP:
     targets = {
       LongitudinalPlanSource.cruise: (v_cruise, a_ego),
       LongitudinalPlanSource.sccVision: (vision_v, vision_a),
-      LongitudinalPlanSource.sccMap: (self.scc.map.output_v_target, self.scc.map.output_a_target),
+      LongitudinalPlanSource.sccMap: (map_v, map_a),
       LongitudinalPlanSource.speedLimitAssist: (self.sla.output_v_target, self.sla.output_a_target),
     }
 
     self.source = min(targets, key=lambda k: targets[k][0])
     self.output_v_target, self.output_a_target = targets[self.source]
     return self.output_v_target, self.output_a_target
+
+  def _map_curve_log(self, v_ego):
+    mc = self.map_curve
+    now = time.monotonic()
+    if mc.enabled and now - getattr(self, "_mc_last_log", 0.0) > 1.0:
+      self._mc_last_log = now
+      cloudlog.event("map_curve", why=mc.why, map_ok=mc.map_ok, active=mc.active, v=round(v_ego, 2),
+                     v_target=round(min(mc.output_v_target, 99), 2), a_cmd=round(mc.a_cmd, 2))
 
   def update(self, sm: messaging.SubMaster) -> None:
     self.events_sp.clear()
