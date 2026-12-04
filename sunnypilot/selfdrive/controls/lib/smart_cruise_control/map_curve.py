@@ -36,7 +36,7 @@ V_MIN, V_MAX = 15 * MPH, 90 * MPH        # operating range (on highways combined
 # speed, gentler at high speed), scaled by the "Curve Cornering" setting (FLAG_DIR/curve_firmness = 0..4).
 # One table for every road; the curve speed is solved so v^2 * k = A_LAT(v).
 A_LAT_MPH = np.array([15.0, 25.0, 40.0, 55.0, 70.0, 80.0])
-A_LAT_BASE = np.array([2.7, 2.5, 2.3, 2.1, 1.95, 1.85])
+A_LAT_BASE = np.array([2.7, 2.5, 2.3, 2.3, 2.3, 2.2])   # 55-70 mph: 2.3 = what the logs show the car tracks well (60-80% torque)
 FIRMNESS_FILE = os.path.join(FLAG_DIR, "curve_firmness")
 FIRMNESS_SCALE = (0.80, 0.90, 1.00, 1.10, 1.20)      # Softest, Soft, Normal, Firm, Firmest
 A_LAT = A_LAT_BASE * float(os.getenv("MC_A_SCALE", "1.0"))

@@ -123,7 +123,7 @@ CATALOG = [
     dict(kind="flagenum", key="curve_firmness", title="Curve Cornering", onroad=True, requires="smart_curve", default=2,
          buttons=["Softest", "Soft", "Normal", "Firm", "Firmest"],
          desc="How hard Smart Curve Speed lets the car corner, i.e. how much it slows for curves. Normal = about 2.5 m/s^2 "
-              "at 25 mph easing to 1.95 at 70 mph; each step is 10% gentler or firmer. On roads only the map knows, "
+              "at 25 mph, 2.3 from 40 to 70 mph; each step is 10% gentler or firmer. Use Soft/Softest on wet or snowy roads. On roads only the map knows, "
               "it never plans firmer than Normal's 1.9 cap; the camera safety catches always stay on."),
     dict(kind="bool", key="SmartCruiseControlMap", title="Smart Cruise Control – Map",
          desc="Slow down for curves ahead using offline OpenStreetMap data (downloaded in OSM panel)."),
