@@ -42,6 +42,8 @@ class HudRendererSP(HudRenderer):
     self._road_name = _try(RoadNameRenderer)
     from openpilot.selfdrive.ui.sunnypilot.onroad.road_source import RoadSourceIndicator
     self._road_source = _try(RoadSourceIndicator)  # LOCAL PATCH: recorded road / map / camera curve-speed source
+    from openpilot.selfdrive.ui.sunnypilot.battery_voltage import BatteryVoltageChip
+    self._battery = _try(lambda: BatteryVoltageChip(58, bg=rl.Color(0, 0, 0, 150), running=True))  # LOCAL PATCH
     self._rocket_fuel = _try(RocketFuel)
     self._torque_bar = _try(lambda: TorqueBar(scale=3.0, always=True))
     self._broken: set[str] = set()
@@ -91,6 +93,10 @@ class HudRendererSP(HudRenderer):
       self._safe("circular_alerts", lambda: self._circular_alerts.render(rect))
     if self._road_source:
       self._safe("road_source", lambda: self._road_source.render(rect))
+    if self._battery:  # LOCAL PATCH: battery voltage under the MAX box / curve-source pill
+      shown = bool(self._road_source) and self._road_source.source in ("recorded", "map", "camera")
+      by = rect.y + 45 + 204 + 22 + ((58 + 14) if shown else 0)
+      self._safe("battery", lambda: self._battery.render(rect.x + 60, by))
     if self._rocket_fuel and ui_state.rocket_fuel:
       self._safe("accel_bar", lambda: self._rocket_fuel.render(rect, ui_state.sm))
     if self._search_btn:  # LOCAL PATCH: destination search, left of the experimental-mode button
