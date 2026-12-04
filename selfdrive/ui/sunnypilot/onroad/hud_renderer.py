@@ -40,6 +40,8 @@ class HudRendererSP(HudRenderer):
     self._turn_signals = _try(TurnSignalController)
     self._circular_alerts = _try(CircularAlertsRenderer)
     self._road_name = _try(RoadNameRenderer)
+    from openpilot.selfdrive.ui.sunnypilot.onroad.road_source import RoadSourceIndicator
+    self._road_source = _try(RoadSourceIndicator)  # LOCAL PATCH: recorded road / map / camera curve-speed source
     self._rocket_fuel = _try(RocketFuel)
     self._torque_bar = _try(lambda: TorqueBar(scale=3.0, always=True))
     self._broken: set[str] = set()
@@ -63,6 +65,8 @@ class HudRendererSP(HudRenderer):
       self._safe("turn_signals", self._turn_signals.update)
     if self._circular_alerts:
       self._safe("circular_alerts", self._circular_alerts.update)
+    if self._road_source:
+      self._safe("road_source", self._road_source.update)
     if self._road_name and ui_state.road_name_toggle:
       self._safe("road_name", self._road_name.update)
 
@@ -85,6 +89,8 @@ class HudRendererSP(HudRenderer):
       self._safe("turn_signals", lambda: self._turn_signals.render(rect))
     if self._circular_alerts:
       self._safe("circular_alerts", lambda: self._circular_alerts.render(rect))
+    if self._road_source:
+      self._safe("road_source", lambda: self._road_source.render(rect))
     if self._rocket_fuel and ui_state.rocket_fuel:
       self._safe("accel_bar", lambda: self._rocket_fuel.render(rect, ui_state.sm))
     if self._search_btn:  # LOCAL PATCH: destination search, left of the experimental-mode button

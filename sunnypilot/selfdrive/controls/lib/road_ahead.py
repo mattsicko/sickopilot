@@ -18,10 +18,13 @@ from collections import OrderedDict
 import numpy as np
 
 ROADS_DB = os.getenv("ROADS_DB", "/data/nav/roads.sqlite")
+BENDMEM_DB = os.getenv("BENDMEM_DB", "/data/nav/bendmem.sqlite")   # built on simlab from your own drives (commasync)
 TILE = 0.02
 M_LAT = 110540.0
 M_LON = 111320.0
 DRIVABLE = {0, 1, 2, 3, 4, 5, 6}
+HIGHWAY = {0, 1}        # motorway, trunk (class 6 = ramps/links)
+LINK = 6
 SNAP_MAX_M = 25.0
 SNAP_HEADING_DEG = 40.0
 JOIN_M = 4.0                 # polyline ends closer than this are connected
@@ -47,7 +50,7 @@ class _Tiles:
         while i < len(b):
           c, n = struct.unpack_from("<BH", b, i); i += 3
           if c in DRIVABLE and n >= 2:
-            out.append(np.frombuffer(b, dtype="<i4", count=2 * n, offset=i).reshape(n, 2).astype(np.float64) / 1e6)
+            out.append((c, np.frombuffer(b, dtype="<i4", count=2 * n, offset=i).reshape(n, 2).astype(np.float64) / 1e6))
           i += 8 * n
     self.cache[key] = out
     if len(self.cache) > self.cap:
@@ -66,6 +69,88 @@ class _Tiles:
     return out
 
 
+class BendMemory:
+  """Learned |curvature| of roads you have driven (5 m cells x heading mod 180 in 20 deg bins, median over passes).
+  Same tiling as roads.sqlite. Reopens by itself when the file is replaced (checked every RELOAD_S)."""
+  CELL_M, HBIN, NHB = 5.0, 20.0, 9
+  RADIUS_M = 9.0
+  RELOAD_S = 30.0
+
+  def __init__(self, path=BENDMEM_DB, cap=48):
+    self.path = path
+    self.cap = cap
+    self._mtime = None
+    self._checked = 0.0
+    self.db = None
+    self.cache: OrderedDict = OrderedDict()
+    self._open()
+
+  def _open(self):
+    try:
+      mt = os.path.getmtime(self.path)
+    except OSError:
+      self.db, self._mtime = None, None
+      return
+    if mt != self._mtime:
+      self.db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, check_same_thread=False)
+      self._mtime = mt
+      self.cache.clear()
+
+  def maybe_reload(self, now):
+    if now - self._checked > self.RELOAD_S:
+      self._checked = now
+      self._open()
+
+  @property
+  def available(self):
+    return self.db is not None
+
+  def _tile(self, key):
+    if key in self.cache:
+      self.cache.move_to_end(key)
+      return self.cache[key]
+    cells = {}
+    if self.db is not None:
+      row = self.db.execute("SELECT d FROM t WHERE k=?", (key,)).fetchone()
+      if row:
+        b = zlib.decompress(row[0])
+        arr = np.frombuffer(b, dtype=np.dtype([("lat", "<i4"), ("lon", "<i4"), ("h", "u1"), ("k", "<u2"), ("n", "u1")]))
+        lat = arr["lat"] / 1e6
+        lon = arr["lon"] / 1e6
+        ci = np.round(lat * M_LAT / self.CELL_M).astype(np.int64)
+        cj = np.round(lon * (M_LON * np.cos(np.radians(lat))) / self.CELL_M).astype(np.int64)
+        for a, b_, h, k, la, lo in zip(ci, cj, arr["h"], arr["k"], lat, lon):
+          cells.setdefault((int(a), int(b_)), []).append((int(h), k / 1e5, float(la), float(lo)))
+    self.cache[key] = cells
+    if len(self.cache) > self.cap:
+      self.cache.popitem(last=False)
+    return cells
+
+  def lookup(self, lats, lons, bearings_deg):
+    """|curvature| remembered at each point (NaN where that road was never driven in that direction)."""
+    out = np.full(len(lats), np.nan)
+    if self.db is None:
+      return out
+    for i, (la, lo, br) in enumerate(zip(lats, lons, bearings_deg)):
+      m_lon = M_LON * math.cos(math.radians(la))
+      ci = round(la * M_LAT / self.CELL_M)
+      cj = round(lo * m_lon / self.CELL_M)
+      hb = int((br % 180.0) // self.HBIN)
+      cells = self._tile((int((la + 90) / TILE) << 16) | int((lo + 180) / TILE))
+      best = None
+      for di in (-2, -1, 0, 1, 2):
+        for dj in (-2, -1, 0, 1, 2):
+          for h, k, cla, clo in cells.get((ci + di, cj + dj), ()):
+            if min((h - hb) % self.NHB, (hb - h) % self.NHB) > 1:
+              continue
+            if math.hypot((cla - la) * M_LAT, (clo - lo) * m_lon) > self.RADIUS_M:
+              continue
+            best = k if best is None else max(best, k)
+      if best is not None:
+        out[i] = best
+    return out
+
+
 class RoadAhead:
   def __init__(self, path=ROADS_DB, horizon_m=450.0, smooth_m=SMOOTH_M, extra_smooth=()):
     self.tiles = _Tiles(path)
@@ -74,11 +159,15 @@ class RoadAhead:
     self.extra_smooth = tuple(extra_smooth)
     self.k_extra: dict = {}       # smoothing width -> curvature array for the last update
     self.ended_at_junction = False
+    self.memory = BendMemory()
+    self.k_mem = None             # remembered |curvature| along the path (NaN = never driven) for the last update
     self.available = self.tiles.db is not None
     self._local = None        # (lat0, lon0, [xy polylines]) cached around the car
     self._last_line = None    # (line index in local set, direction) of the previous match
     self.matched = False
     self.snap_dist = 99.0
+    self.road_class = None
+    self._cls: list = []
 
   # ---- local ENU working set ----
   def _xy(self, pts, lat0, lon0):
@@ -91,7 +180,8 @@ class RoadAhead:
       if math.hypot(dx, dy) < 0.4 * self.horizon_m:
         return
     lines = self.tiles.around(lat, lon, 2.2 * self.horizon_m)
-    self._local = (lat, lon, [self._xy(p, lat, lon) for p in lines])
+    self._local = (lat, lon, [self._xy(p, lat, lon) for _, p in lines])
+    self._cls = [c for c, _ in lines]
     self._ends = None
     self._last_line = None
 
@@ -164,6 +254,10 @@ class RoadAhead:
       if not cand:
         self.ended_at_junction = True     # dead end / no data: unknown beyond here
         break
+      if self._cls[cur_li] in HIGHWAY:
+        hw = [c_ for c_ in cand if self._cls[c_[1]] in HIGHWAY and c_[0] <= math.radians(75)]
+        if hw:
+          cand = hw
       turn, cj, cl = min(cand, key=lambda c: c[0])
       if turn > math.radians(75):      # only sharp turns left: road ends here (junction), stop
         self.ended_at_junction = True
@@ -189,6 +283,7 @@ class RoadAhead:
       return None
     _, li, direction, si, t, dist = snap
     self._last_line = (li, direction)
+    self.road_class = self._cls[li]
     self.snap_dist = float(dist)
     path = self._path_ahead(li, direction, si, t, x, y)
     if len(path) < 3:
@@ -212,5 +307,13 @@ class RoadAhead:
       return np.convolve(np.pad(k_raw, n, mode="edge"), w, mode="valid")
     k = smooth(self.smooth_m)
     self.k_extra = {wd: smooth(wd) for wd in self.extra_smooth}
+    # remembered bends along the path (from your own drives)
+    self.k_mem = None
+    if self.memory.available:
+      clat = math.cos(math.radians(lat0))
+      plat = lat0 + py / M_LAT
+      plon = lon0 + px / (M_LON * clat)
+      brg = np.degrees(np.arctan2(np.gradient(px), np.gradient(py))) % 360.0
+      self.k_mem = self.memory.lookup(plat, plon, brg)
     self.matched = True
     return s, k

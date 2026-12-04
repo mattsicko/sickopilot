@@ -85,8 +85,11 @@ class LongitudinalPlannerSP:
         cloudlog.exception("curve_learned failed; using stock SCC-V")
         self.curve = None
     map_v, map_a = self.scc.map.output_v_target, self.scc.map.output_a_target
-    if self.map_curve is not None and not (self.curve is not None and self.curve.overrides_stock()):
+    if self.map_curve is not None:
       try:
+        # highway: curve_learned (camera + learned limit) is in charge; the map / bend memory runs alongside with the
+        # same learned steering limit and the lower target wins. Below highway speed it replaces stock vision.
+        highway = bool(self.curve is not None and self.curve.overrides_stock())
         gps = sm['gpsLocationExternal'] if 'gpsLocationExternal' in sm.data else sm['gpsLocation']
         self.map_curve.feed_gps(gps.latitude, gps.longitude, gps.bearingDeg, gps.horizontalAccuracy, gps.hasFix,
                                 time.monotonic())
@@ -95,14 +98,20 @@ class LongitudinalPlannerSP:
         cam_k = np.abs(np.asarray(md.orientationRate.z)) / np.maximum(np.asarray(md.velocity.x), 1.0)
         sel = cam_t <= 7.0
         in_charge = self.map_curve.update(long_enabled, long_override, v_ego, a_ego, v_cruise, cam_t[sel], cam_k[sel],
-                                          abs(sm['controlsState'].curvature), self.scc.vision.max_pred_lat_acc)
-        if in_charge:  # map knows the road ahead: replaces stock vision + map curve logic
+                                          abs(sm['controlsState'].curvature), self.scc.vision.max_pred_lat_acc,
+                                          a_lat_limit=self.curve.limit_used if highway else None)
+        if in_charge and highway:
+          if self.map_curve.active and self.map_curve.output_v_target < vision_v:
+            vision_v, vision_a = self.map_curve.output_v_target, self.map_curve.output_a_target
+          map_v, map_a = V_CRUISE_UNSET, a_ego
+        elif in_charge:  # map knows the road ahead: replaces stock vision + map curve logic
           mc_v, mc_a = (self.map_curve.output_v_target, self.map_curve.output_a_target) if self.map_curve.active \
             else (V_CRUISE_UNSET, a_ego)
           if not (self.map_curve.with_stock and vision_v < mc_v):  # camera sees more curve than the map: stock may brake too
             vision_v, vision_a = mc_v, mc_a
           map_v, map_a = V_CRUISE_UNSET, a_ego
         self._map_curve_log(v_ego)
+        self.map_curve.publish_source()
       except Exception:
         cloudlog.exception("map_curve failed; using stock")
         self.map_curve = None
@@ -131,7 +140,8 @@ class LongitudinalPlannerSP:
     now = time.monotonic()
     if mc.enabled and now - getattr(self, "_mc_last_log", 0.0) > 1.0:
       self._mc_last_log = now
-      cloudlog.event("map_curve", why=mc.why, map_ok=mc.map_ok, active=mc.active, v=round(v_ego, 2),
+      cloudlog.event("map_curve", why=mc.why, map_ok=mc.map_ok, recorded=mc.recorded, with_stock=mc.with_stock,
+                     active=mc.active, v=round(v_ego, 2),
                      v_target=round(min(mc.output_v_target, 99), 2), a_cmd=round(mc.a_cmd, 2))
 
   def update(self, sm: messaging.SubMaster) -> None:

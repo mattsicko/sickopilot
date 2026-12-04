@@ -30,11 +30,12 @@ FLAG_DIR = os.getenv("SP_FLAG_DIR", "/data/panda_fw")
 FLAG = os.path.join(FLAG_DIR, "map_curve")
 
 MPH = 0.44704
-V_MIN, V_MAX = 15 * MPH, 55 * MPH        # operating range (above: highway logic)
+V_MIN, V_MAX = 15 * MPH, 90 * MPH        # operating range (on highways combined with curve_learned: lower wins)
 A_MAP = 1.9                               # m/s^2 lateral target for planned curve speeds
 A_CAM = 2.1                               # m/s^2 limit applied to what the camera measures close in
 A_NOW = 2.3                               # m/s^2 hard limit on the curvature being driven right now
 SHARP_MARGIN = 1.05
+HWY_SMOOTH_M = float(os.getenv("MC_HWY_SMOOTH_M", "120"))   # curvature smoothing on motorway/trunk lines
 GENTLE_RATIO = 1.9
 DV_FIX = 1.0                              # m/s (~2 mph) max late correction we plan to leave for the camera
 NEAR_T = 1.5                              # s: camera curvature is trusted this close
@@ -48,6 +49,12 @@ MID_T = 4.0
 ANTICIPATE_T = [0.0, 2.0, 4.0]
 ANTICIPATE_K = [1.0, 1.1, 1.25]
 CAM_PERSIST = 3                           # frames: ignore one-frame blips
+# bend memory (your own recorded drives): where the road ahead was driven before, its real sharpness replaces the
+# map's guess; the range shrinks to a small margin for GPS/lane differences
+MEM_SHARP = 1.10
+MEM_GENTLE = 1.05
+MEM_WITH_STOCK_MARGIN = 0.5               # recorded road: stock joins only if the camera sees clearly more than recorded
+SOURCE_FILE = os.getenv("SP_ROAD_SOURCE_FILE", "/dev/shm/sp_road_source")   # read by the driving-screen indicator
 WITH_STOCK_MARGIN = -0.3                  # m/s^2: camera predicts this much more lateral accel than the map -> stock too
 EXIT_DECEL = 0.4                          # m/s^2: don't speed up more than could be gently shed before the next bend
 SNAP_OK_M, GPS_ACC_OK, FIX_MAX_AGE = 15.0, 15.0, 1.5
@@ -68,6 +75,9 @@ class MapCurve:
     self._odo = 0.0
     self._road = None             # (odo_at_fix, s, k_sharp, k_gentle, path_len, ended_at_junction, snap_dist, mono_t)
     self.with_stock = False
+    self.recorded = False
+    self.source = "off"
+    self._source_written = None
     self._cam_hist: list[float] = []
     self._frame = 0
     self._ra = road_ahead
@@ -81,19 +91,31 @@ class MapCurve:
   def _road_ahead(self):
     if self._ra is None:
       from openpilot.sunnypilot.selfdrive.controls.lib.road_ahead import RoadAhead
-      self._ra = RoadAhead(smooth_m=20.0, extra_smooth=(50.0,))
+      self._ra = RoadAhead(smooth_m=20.0, extra_smooth=(50.0, HWY_SMOOTH_M))
     return self._ra
 
   def _compute(self, lat, lon, bearing, odo_fix, t_fix):
     ra = self._road_ahead()
+    ra.memory.maybe_reload(time.monotonic())
     r = ra.update(lat, lon, bearing)
     if r is None:
       return None
     s, k20 = r
     k50 = ra.k_extra.get(50.0, k20)
-    k_sharp = np.maximum(np.abs(k20), np.abs(k50)) * SHARP_MARGIN
-    k_gentle = np.abs(k20) / GENTLE_RATIO
-    return (odo_fix, s, k_sharp, k_gentle, float(s[-1]), ra.ended_at_junction, ra.snap_dist, t_fix)
+    if ra.road_class in (0, 1) and HWY_SMOOTH_M in ra.k_extra:
+      # highways are drawn as long straight pieces joined by small kinks: measure bends over a long stretch
+      kh = np.abs(ra.k_extra[HWY_SMOOTH_M])
+      k_sharp = kh * SHARP_MARGIN
+      k_gentle = kh / GENTLE_RATIO
+    else:
+      k_sharp = np.maximum(np.abs(k20), np.abs(k50)) * SHARP_MARGIN
+      k_gentle = np.abs(k20) / GENTLE_RATIO
+    mem = np.zeros(len(s), dtype=bool)
+    if ra.k_mem is not None and len(ra.k_mem) == len(s):
+      mem = np.isfinite(ra.k_mem)
+      k_sharp = np.where(mem, np.nan_to_num(ra.k_mem) * MEM_SHARP, k_sharp)
+      k_gentle = np.where(mem, np.nan_to_num(ra.k_mem) / MEM_GENTLE, k_gentle)
+    return (odo_fix, s, k_sharp, k_gentle, float(s[-1]), ra.ended_at_junction, ra.snap_dist, t_fix, mem)
 
   def _worker(self):
     while True:
@@ -137,12 +159,36 @@ class MapCurve:
     self.output_a_target = a_ego
 
   # ---------- control ----------
-  def update(self, long_enabled, long_override, v_ego, a_ego, v_cruise, cam_t, cam_k, k_now, stock_pred_lat=0.0, now=None):
+  def publish_source(self):
+    """'recorded' / 'map' / 'camera' (stock in charge) / 'off' -> small file for the driving-screen indicator."""
+    if not self.enabled:
+      src = "off"
+    elif not self.map_ok:
+      src = "camera"
+    else:
+      src = "recorded" if self.recorded else "map"
+    self.source = src
+    if src != self._source_written:
+      try:
+        with open(SOURCE_FILE + ".tmp", "w") as f:
+          f.write(src)
+        os.replace(SOURCE_FILE + ".tmp", SOURCE_FILE)
+        self._source_written = src
+      except OSError:
+        pass
+
+  def update(self, long_enabled, long_override, v_ego, a_ego, v_cruise, cam_t, cam_k, k_now, stock_pred_lat=0.0, now=None,
+             a_lat_limit=None):
     """cam_t/cam_k: camera-predicted curvature (abs, 1/m) vs time ahead (s); stock_pred_lat: stock SCC-Vision's predicted
     max lateral accel. Returns True if this controller is in charge; self.with_stock=True means stock vision's target
     must still be applied as well (camera sees more curve than the map -> map may be wrong here)."""
     self.with_stock = False
+    self.recorded = False
     self._frame += 1
+    # lateral limits: back roads use the fixed ones; on highways the caller passes curve_learned's learned limit
+    a_map = A_MAP if a_lat_limit is None else a_lat_limit
+    a_cam = A_CAM if a_lat_limit is None else a_lat_limit + 0.2
+    a_now = A_NOW if a_lat_limit is None else a_lat_limit + 0.4
     now = time.monotonic() if now is None else now
     if self._frame % 20 == 1:
       self.enabled = os.path.exists(FLAG)
@@ -157,11 +203,14 @@ class MapCurve:
     if road is None or now - road[7] > FIX_MAX_AGE or road[6] > SNAP_OK_M:
       self.why = "no road match"
       self.reset(a_ego); return False
-    odo_fix, s, k_sharp, k_gentle, path_len, ended_junction, _, _ = road
+    odo_fix, s, k_sharp, k_gentle, path_len, ended_junction, _, _ = road[:8]
+    mem = road[8] if len(road) > 8 else np.zeros(len(s), dtype=bool)
     shift = self._odo - odo_fix
     d = s - shift
     sel = d > -5.0
-    d, k_sharp, k_gentle = np.maximum(d[sel], 0.0), k_sharp[sel], k_gentle[sel]
+    d, k_sharp, k_gentle, mem = np.maximum(d[sel], 0.0), k_sharp[sel], k_gentle[sel], mem[sel]
+    near_mem = d <= max(100.0, v_ego * 5.0)
+    self.recorded = bool(near_mem.any() and np.mean(mem[near_mem]) >= 0.8)
     if len(d) < 4:
       self.why = "path too short"; self.reset(a_ego); return False
     look = v_ego * 8.0
@@ -174,28 +223,28 @@ class MapCurve:
     # be wrong here (badly drawn bend, other road): let stock vision brake as well
     horizon = d <= v_ego * 6.0
     map_pred_lat = float(k_sharp[horizon].max() if horizon.any() else 0.0) * v_ego ** 2
-    self.with_stock = stock_pred_lat > map_pred_lat + WITH_STOCK_MARGIN
+    self.with_stock = stock_pred_lat > map_pred_lat + (MEM_WITH_STOCK_MARGIN if self.recorded else WITH_STOCK_MARGIN)
     self.map_ok = True
 
     # per-point allowed speed from the range
-    v_sharp = np.sqrt(A_MAP / np.maximum(k_sharp, 1e-5))
-    v_gentle = np.sqrt(A_MAP / np.maximum(k_gentle, 1e-5))
+    v_sharp = np.sqrt(a_map / np.maximum(k_sharp, 1e-5))
+    v_gentle = np.sqrt(a_map / np.maximum(k_gentle, 1e-5))
     v_allow = np.minimum(0.5 * (v_sharp + v_gentle), v_sharp + DV_FIX)
     near = d < v_ego * NEAR_T
     if near.any():
       k_cam_at = np.interp(d[near], cam_d, cam_k) if len(cam_d) else np.zeros(near.sum())
-      v_cam = np.sqrt(A_MAP / np.maximum(k_cam_at, 1e-5))
+      v_cam = np.sqrt(a_map / np.maximum(k_cam_at, 1e-5))
       v_allow[near] = np.minimum(v_gentle[near], v_cam)      # camera decides within (or below) the range
     # camera's own near-range points (curves the map may lack) and the curvature being driven now
     cn = cam_t <= NEAR_T
-    v_cam_pts = np.sqrt(A_CAM / np.maximum(cam_k[cn], 1e-5)) if cn.any() else np.array([V_CRUISE_UNSET])
-    v_now = math.sqrt(A_NOW / max(k_now, 1e-5))
+    v_cam_pts = np.sqrt(a_cam / np.maximum(cam_k[cn], 1e-5)) if cn.any() else np.array([V_CRUISE_UNSET])
+    v_now = math.sqrt(a_now / max(k_now, 1e-5))
     # camera mid range as a safety net for a map that draws a bend too gently: required decel, blip-filtered
     cm = (cam_t > NEAR_T) & (cam_t <= MID_T)
     a_cam_mid = 0.0
     if cm.any():
       k_mid = cam_k[cm] * np.interp(cam_t[cm], ANTICIPATE_T, ANTICIPATE_K)
-      v_mid = np.sqrt(A_CAM / np.maximum(k_mid, 1e-5))
+      v_mid = np.sqrt(a_cam / np.maximum(k_mid, 1e-5))
       dm = np.maximum(cam_d[cm] - v_ego * REACT_T, max(v_ego, 1.0))
       a_cam_mid = float(np.min((v_mid ** 2 - v_ego ** 2) / (2.0 * dm)))
     self._cam_hist.append(a_cam_mid)
