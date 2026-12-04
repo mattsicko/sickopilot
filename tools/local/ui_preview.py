@@ -5,7 +5,7 @@ Desktop preview of the comma 3 UI (raylib, 2160x1080) — renders a screen and s
   ui_preview.py home|onroad|nav [--show]    home screen / driving screen / driving + navigation map
   ui_preview.py "<sidebar section>" [--expand <sub-page>] [--scroll PX] [--show]
   extras: --set KEY=VAL[,KEY=VAL] (params)  --flags a,b (flag files, others cleared)  --demo (blinker, blind spot,
-          road name, braking)  --stopped (car at standstill)  --search (tap the magnifier button)
+          road name, braking)  --stopped (car at standstill)  --search (tap the magnifier button)  --flagged (flag button just tapped)
 --show opens a visible window you can click (close it to exit) instead of saving a screenshot.
 Output: tools/local/preview/<name>.png
 """
@@ -127,6 +127,10 @@ for should_render in gui_app.render():
   if should_render:
     main.render()
   frames += 1
+  if frames == 12 and "--flagged" in sys.argv:   # flag button just tapped (2nd flag of the drive)
+    _fb = getattr(main._layouts[MainState.ONROAD]._hud_renderer, "_flag", None)
+    if _fb is not None:
+      _fb.count, _fb._flash_until = 2, time.monotonic() + 60
   if frames == 12 and "--search" in sys.argv:   # simulate a tap on the magnifier button
     from openpilot.selfdrive.ui.sunnypilot import nav_search
     nav_search.request()

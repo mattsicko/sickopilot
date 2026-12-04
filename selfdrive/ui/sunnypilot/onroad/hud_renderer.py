@@ -53,6 +53,12 @@ class HudRendererSP(HudRenderer):
     # LOCAL PATCH (2026-12-04): GPS satellites under the experimental-mode button (search button removed - no navigation)
     from openpilot.selfdrive.ui.sunnypilot.gps_satellites import SatelliteChip
     self._sats = _try(lambda: SatelliteChip(58, bg=rl.Color(0, 0, 0, 150)))
+    # LOCAL PATCH (2026-12-04): flag button bottom right - marks a moment of the drive for later review
+    from openpilot.selfdrive.ui.sunnypilot.onroad.flag_button import FlagButton
+    self._flag = _try(FlagButton)
+
+  def user_interacting(self) -> bool:   # LOCAL PATCH: a tap on the flag button must not toggle the sidebar
+    return super().user_interacting() or bool(self._flag is not None and self._flag.is_pressed)
 
   def _safe(self, name, fn):
     if name in self._broken:
@@ -121,3 +127,8 @@ class HudRendererSP(HudRenderer):
         x = rect.x + rect.width - UI_CONFIG.border_size - UI_CONFIG.button_size / 2 - w / 2
         self._sats.render(x, rect.y + UI_CONFIG.border_size + UI_CONFIG.button_size + 24)
       self._safe("satellites", _draw_sats)
+    if self._flag:
+      def _draw_flag():
+        self._flag.place(rect, UI_CONFIG.border_size)
+        self._flag.render()
+      self._safe("flag_button", _draw_flag)
