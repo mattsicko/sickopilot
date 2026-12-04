@@ -41,6 +41,10 @@ PERSIST_FRAMES = 3                       # a curve must be predicted in 3 consec
 PLAN_DECEL = 1.2                         # m/s^2 braking profile toward the curve
 REACTION_T = 1.0                         # s margin for planner/actuator lag
 RELEASE_MARGIN = 0.5                     # m/s
+# the camera model sees curves as gentler the further ahead they are (logs: ~60-80% of the real peak 3-4 s out),
+# so predictions are scaled up with look-ahead time
+ANTICIPATE_T = [0.0, 2.0, 4.0, 7.0]
+ANTICIPATE_K = [1.0, 1.1, 1.25, 1.35]
 
 # curve episode learning
 EP_START, EP_MIN_T = 1.5, 1.0            # |desired lat accel| above this for >= 1 s counts as a curve
@@ -175,7 +179,7 @@ class CurveSpeedLearned:
       md = sm['modelV2']
       t = np.asarray(md.orientationRate.t)
       sel = t <= HORIZON_T
-      yaw = np.abs(np.asarray(md.orientationRate.z)[sel])
+      yaw = np.abs(np.asarray(md.orientationRate.z)[sel]) * np.interp(t[sel], ANTICIPATE_T, ANTICIPATE_K)
       vx = np.maximum(np.asarray(md.velocity.x)[sel], 1.0)
       d = np.maximum(np.asarray(md.position.x)[sel], 0.0)
       k = yaw / vx
