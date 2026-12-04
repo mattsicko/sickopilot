@@ -12,6 +12,7 @@ Runs only while parked (manager: only_offroad, so it is stopped the moment the c
 Tracks from before this existed were copied over once from simlab (TRACK_DIR/<route>--<segment>.npz).
 """
 import glob
+import json
 import os
 import shutil
 import time
@@ -112,6 +113,9 @@ def rebuild(params):
   os.makedirs(SYNC_DIR, exist_ok=True)
   _atomic_write(os.path.join(SYNC_DIR, "lane_mi"), f"{round(n_new * core.CELL_M / 1609.34)}\n")
   _atomic_write(os.path.join(SYNC_DIR, "learned"), f"{int(time.time())}\n")
+  _atomic_write(os.path.join(SYNC_DIR, "learn.json"), json.dumps({   # home screen sickopilot card
+    "t": int(time.time()), "mi": round(n_new * core.CELL_M / 1609.34, 1),
+    "added_mi": round(max(n_new - n_old, 0) * core.CELL_M / 1609.34, 1), "drives": len(set(d for d, _ in trs))}) + "\n")
   cloudlog.info(f"bendlearnd: memory rebuilt from {len(set(d for d, _ in trs))} drives: {n_old} -> {n_new} cells "
                 f"in {time.monotonic() - t0:.1f} s")
   return True

@@ -4,7 +4,7 @@ driver-monitoring icon on the left). Tap it when something on the drive should b
 
 A tap:
   - sends bookmarkButton -> feedbackd -> userBookmark in the drive log; loggerd then marks the segment so the
-    deleter keeps it (and the two before it) even when the comma's storage fills up
+    deleter keeps it (and the two before it) when storage fills up - for the 5 most recent flags (deleter.PRESERVE_COUNT)
   - appends {"t": epoch, "route": ..., "mono": logMonoTime-clock seconds} to BOOKMARK_FILE, which sdr's commasync
     copies home so flagged moments can be found without opening every log
   - turns the button green with "Flagged" for a moment (and counts the flags of this drive)

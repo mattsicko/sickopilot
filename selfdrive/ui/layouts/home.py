@@ -69,6 +69,11 @@ class HomeLayout(Widget):
     self._setup_widget = SetupWidget()
 
     self._exp_mode_button = ExperimentalModeButton()
+    try:  # LOCAL PATCH (2026-12-04): right-hand sickopilot card
+      from openpilot.selfdrive.ui.sunnypilot.sickopilot_card import SickopilotCard
+      self._sp_card = SickopilotCard()
+    except Exception:
+      self._sp_card = None
     self._setup_callbacks()
 
   def show_event(self):
@@ -220,12 +225,10 @@ class HomeLayout(Widget):
     self._prime_widget.render(self.left_column_rect)
 
   def _render_right_column(self):
-    exp_height = 125
-    exp_rect = rl.Rectangle(
-      self.right_column_rect.x, self.right_column_rect.y, self.right_column_rect.width, exp_height
-    )
-    self._exp_mode_button.render(exp_rect)
-    # LOCAL PATCH (2026-12-04): no "Finish Setup / Pair device" (or Firehose) card - Matt doesn't use comma connect
+    # LOCAL PATCH (2026-12-04): no Chill/Experimental button (toggle stays in Settings > Toggles) and no "Finish Setup /
+    # Pair device" card - the sickopilot card (road memory, flagged moments, storage) fills the column instead
+    if self._sp_card is not None:
+      self._sp_card.render(self.right_column_rect)
 
   def _refresh(self):
     self._version_text = self._get_version_text()

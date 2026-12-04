@@ -115,8 +115,6 @@ class DriveSummaryCard(Widget):
     else:
       line1 = "Not synced yet"
     self._text(self.normal, line1, x, ly + 95, 44, GREY)
-    if sy.get("lane_mi") is not None:
-      self._text(self.normal, f"Road learned: {int(sy['lane_mi'])} mi", x, ly + 150, 44, GREY)
     if sy.get("checked"):   # small, top right of the section
       t = f"checked {_ago(sy['checked'], now)}"
       tw = measure_text_cached(self.normal, t, 36).x
