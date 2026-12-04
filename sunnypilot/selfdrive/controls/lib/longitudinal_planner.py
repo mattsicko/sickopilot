@@ -70,7 +70,7 @@ class LongitudinalPlannerSP:
       try:
         self.curve.update(sm, long_enabled, long_override, v_ego, a_ego)
         self.curve.shadow_log(v_ego, v_cruise, self.scc.vision.is_active, vision_v)
-        if self.curve.enabled:
+        if self.curve.overrides_stock():  # highway only; below ~55 mph stock SCC-Vision stays in charge
           vision_v, vision_a = self.curve.output_v_target, self.curve.output_a_target
       except Exception:
         cloudlog.exception("curve_learned failed; using stock SCC-V")
@@ -123,7 +123,7 @@ class LongitudinalPlannerSP:
     sccVision = smartCruiseControl.vision
     sccVision.state = self.scc.vision.state
     sccVision.vTarget = float(self.scc.vision.output_v_target)
-    if self.curve is not None and self.curve.enabled:  # LOCAL PATCH: report the learned controller instead
+    if self.curve is not None and self.curve.overrides_stock():  # LOCAL PATCH: report the learned controller instead
       sccVision.state = VisionState.turning if self.curve.active else VisionState.enabled
       sccVision.vTarget = float(self.curve.output_v_target)
     sccVision.aTarget = float(self.scc.vision.output_a_target)

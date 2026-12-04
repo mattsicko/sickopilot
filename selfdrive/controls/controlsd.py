@@ -50,6 +50,11 @@ class Controls(ControlsExt):
     self.steer_limited_by_safety = False
     self.curvature = 0.0
     self.desired_curvature = 0.0
+    try:  # LOCAL PATCH (sickopilot): gentle lane-centering pull on straights (flag lane_center)
+      from openpilot.sunnypilot.selfdrive.controls.lib.lane_center import LaneCenter
+      self.lane_center = LaneCenter()
+    except Exception:
+      self.lane_center = None
 
     self.pose_calibrator = PoseCalibrator()
     self.calibrated_pose: Pose | None = None
@@ -134,6 +139,11 @@ class Controls(ControlsExt):
     # Steering PID loop and lateral MPC
     # Reset desired curvature to current to avoid violating the limits on engage
     new_desired_curvature = model_v2.action.desiredCurvature if CC.latActive else self.curvature
+    if CC.latActive and self.lane_center is not None:  # LOCAL PATCH
+      try:
+        new_desired_curvature += self.lane_center.update(model_v2, CS, new_desired_curvature)
+      except Exception:
+        self.lane_center = None
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
     lat_delay = self.sm["liveDelay"].lateralDelay + LAT_SMOOTH_SECONDS
 

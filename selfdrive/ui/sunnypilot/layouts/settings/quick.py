@@ -74,6 +74,9 @@ CATALOG = [
          desc="What lane centering does after you press the brake."),
     dict(kind="bool", key="NeuralNetworkLateralControl", title="Neural Network Lateral Control (NNLC)",
          desc="Car-specific neural-network steering feedforward (RAV4 TSS2 model). Restart the car after changing."),
+    dict(kind="flag", key="lane_center", title="Lane Centering Assist", onroad=True,
+         desc="Gently pulls the car back toward the middle of the lane on straight roads when it slowly drifts. "
+              "Only with clear lane lines, never in curves, lane changes or with a blinker on; capped very low."),
     dict(kind="flag", key="nnlc_legacy_pid", title="NNLC: 0.10.1 Steering Gains (local fix)", requires="NeuralNetworkLateralControl",
          desc="Local fix 2026-12-03: use the old constant PID gains (kp 1.0, ki 0.3) with NNLC. 0.10.3 double-counts the low-speed gain, "
               "which made steering twitchy below highway speed. Leave ON unless testing."),

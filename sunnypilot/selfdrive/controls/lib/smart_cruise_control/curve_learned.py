@@ -1,17 +1,21 @@
 """
-LOCAL PATCH (sickopilot, 2026-12-03): curve speed from the car's own learned steering capability.
+LOCAL PATCH (sickopilot, 2026-12-03, v2): highway curve speed with limits learned from demonstrated curves.
 
-Replaces SCC-Vision's fixed 2.0 m/s^2 comfort rule (and its extra "entering" braking) when the
-`curve_learned` flag file exists. Without the flag it runs in shadow mode: nothing changes on the road, but
-every time it or stock SCC-V would slow down it writes one cloudlog event so the two can be compared.
+Enabled by the `curve_learned` flag file (Matt Menu > Cruise). Without the flag it runs in shadow mode (logs only).
 
-Capacity (lateral accel the steering can hold at full torque) is learned per speed band from the torque
-controller: at high load, capacity ~= actual lateral accel / |normalized steer output|. It starts from torqued's
-latAccelFactor and is saved to FLAG_DIR/curve_capacity.json so it carries across drives.
+Why it is split by speed (from drive logs, RAV4 TSS2):
+  * Back roads (< ~55 mph): the camera model only sees a tight bend's real sharpness 1-2 s before it, so stock
+    SCC-Vision's early/cautious braking is needed. Below HWY_ON this controller hands control back to stock.
+  * Highways: curves are gentle and visible far ahead; the car took them at 2.0-2.3 m/s^2 using 60-80% torque, but
+    stock braked for anything predicted above 1.3 m/s^2 and cut 2-9 mph more on approach. Here this controller
+    replaces stock: it only slows when the curve ahead needs more than the learned limit, ignores one-frame blips,
+    and brakes early enough (with a reaction-time margin) to be at the allowed speed when the curve starts.
 
-Speed is only reduced when the curve the model predicts ahead (seen in several consecutive frames) needs more than
-MARGIN x capacity at the current speed. The target is the fastest speed now that still lets the car brake at
-COMFORT_DECEL down to the allowed speed by the time it reaches that part of the curve.
+Learning (per highway speed band, saved to FLAG_DIR/curve_limits.json), from completed curves only:
+  * raise slowly, and never above what was demonstrated: a curve tracked well (>= 90% of the requested turn,
+    torque < 80%, no driver steering) at a lateral accel above the limit moves the limit a small step toward it;
+  * lower fast: torque maxed out, tracking < 85%, or the driver steering in a curve drops the limit at once;
+  * always within [LIMIT_FLOOR, LIMIT_CEIL].
 """
 import json
 import math
@@ -25,62 +29,69 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 
 FLAG_DIR = os.getenv("SP_FLAG_DIR", "/data/panda_fw")
 FLAG = os.path.join(FLAG_DIR, "curve_learned")
-STORE = os.path.join(FLAG_DIR, "curve_capacity.json")
+STORE = os.path.join(FLAG_DIR, "curve_limits.json")
 
-MARGIN = 0.85               # use at most 85% of what the steering can do
-COMFORT_DECEL = 1.0         # m/s^2, braking profile toward the curve
-HORIZON_T = 7.0             # s of model prediction considered
-PERSIST_FRAMES = 4          # model frames (20 Hz) a curve must be seen before acting -> rejects one-frame blips
-MIN_V = 9.0                 # m/s (~20 mph); below this curves are left to the driver/model
-CAP_MIN, CAP_MAX = 1.2, 3.5
-BANDS = [(0, 15), (15, 25), (25, 35), (35, 99)]   # m/s speed bands, learned separately
-LEARN_MIN_ACCEL = 1.2       # m/s^2: only learn from real cornering (light-load samples are dominated by friction terms)
-LEARN_MAX_ERR = 0.3         # m/s^2: and only while the car is actually holding the requested path
-LEARN_ALPHA = 0.01          # per model frame (20 Hz)
-SAT_OUTPUT, SAT_ERR = 0.95, 0.25   # torque maxed out and the car falling short -> hard limit
-SAT_ALPHA = 0.1
-ABS_CAP = 2.8               # m/s^2: never plan curves harder than this, however strong the steering looks
-SAVE_PERIOD = 60.0          # s
-RELEASE_MARGIN = 0.5        # m/s: stop limiting once target is this far above current speed
+MPH = 0.44704
+HWY_ON, HWY_OFF = 55 * MPH, 52 * MPH     # take over from stock above 55 mph, hand back below 52
+BANDS = [(52 * MPH, 65 * MPH), (65 * MPH, 74 * MPH), (74 * MPH, 99.0)]
+LIMIT_INIT = 2.3                         # m/s^2, what the logs show the car handles well on highways
+LIMIT_FLOOR, LIMIT_CEIL = 1.6, 2.8
+HORIZON_T = 7.0                          # s of model prediction
+PERSIST_FRAMES = 3                       # a curve must be predicted in 3 consecutive frames (rejects one-frame blips)
+PLAN_DECEL = 1.2                         # m/s^2 braking profile toward the curve
+REACTION_T = 1.0                         # s margin for planner/actuator lag
+RELEASE_MARGIN = 0.5                     # m/s
+
+# curve episode learning
+EP_START, EP_MIN_T = 1.5, 1.0            # |desired lat accel| above this for >= 1 s counts as a curve
+GOOD_TRACK, GOOD_OUT = 0.90, 0.80
+BAD_TRACK, BAD_OUT = 0.85, 0.95
+RAISE_STEP, LOWER_STEP = 0.05, 0.2
+SAVE_PERIOD = 60.0
 
 
 def _band(v):
   for i, (lo, hi) in enumerate(BANDS):
     if lo <= v < hi:
       return i
-  return len(BANDS) - 1
+  return None
+
+
+class _Episode:
+  def __init__(self, band):
+    self.band = band
+    self.n = 0
+    self.des, self.act = [], []
+    self.max_out = 0.0
+    self.sat_n = 0
+    self.pressed = False
 
 
 class CurveSpeedLearned:
   def __init__(self, CP=None):
     self.enabled = False
+    self.highway = False
     self.active = False
     self.output_v_target = V_CRUISE_UNSET
     self.output_a_target = 0.0
-    self.cap_used = 0.0
-    self.pred_lat_at_v = 0.0          # peak lateral accel ahead if driven at the current speed
-    self._laf_default = 2.0
-    try:
-      self._laf_default = float(CP.lateralTuning.torque.latAccelFactor) or 2.0
-    except Exception:
-      pass
-    self._capacity = [None] * len(BANDS)
+    self.limit_used = LIMIT_INIT
+    self.pred_lat_at_v = 0.0
+    self.limits = [LIMIT_INIT] * len(BANDS)
     self._load()
-    self._hist: list[float] = []       # recent v_target candidates (persistence filter)
-    self._last_save = time.monotonic()
+    self._hist: list[float] = []
+    self._ep: _Episode | None = None
     self._dirty = False
-    self._frame = 0
+    self._last_save = time.monotonic()
     self._last_log = 0.0
+    self._frame = 0
 
   # ---------- persistence ----------
   def _load(self):
     try:
       with open(STORE) as f:
         d = json.load(f)
-      caps = d.get("capacity", [])
-      for i in range(min(len(caps), len(BANDS))):
-        if caps[i] is not None:
-          self._capacity[i] = float(np.clip(caps[i], CAP_MIN / MARGIN, CAP_MAX))
+      for i, x in enumerate(d.get("limits", [])[:len(BANDS)]):
+        self.limits[i] = float(np.clip(x, LIMIT_FLOOR, LIMIT_CEIL))
     except Exception:
       pass
 
@@ -88,59 +99,75 @@ class CurveSpeedLearned:
     try:
       tmp = STORE + ".tmp"
       with open(tmp, "w") as f:
-        json.dump({"capacity": self._capacity, "bands_ms": BANDS, "updated": time.time()}, f)
+        json.dump({"limits": self.limits, "bands_mph": [[round(lo / MPH), round(hi / MPH)] for lo, hi in BANDS],
+                   "updated": time.time()}, f)
       os.replace(tmp, STORE)
       self._dirty = False
     except Exception:
       pass
 
-  # ---------- learning ----------
-  def capacity(self, v, laf):
-    c = self._capacity[_band(v)]
-    return c if c is not None else laf
-
-  def _learn(self, sm, v_ego, laf):
+  # ---------- learning from completed curves ----------
+  def _learn(self, sm, v_ego):
     try:
-      cs, ctl = sm['carState'], sm['controlsState']
-      ts = ctl.lateralControlState.torqueState
-      out, a_act = abs(ts.output), abs(ts.actualLateralAccel)
+      cs = sm['carState']
+      ts = sm['controlsState'].lateralControlState.torqueState
+      des, act, out = abs(ts.desiredLateralAccel), abs(ts.actualLateralAccel), abs(ts.output)
+      lat_active = ts.active
     except Exception:
       return
-    if not ts.active or cs.steeringPressed or v_ego < 8.0:
+    band = _band(v_ego)
+    in_curve = lat_active and band is not None and des >= EP_START
+    if in_curve:
+      if self._ep is None:
+        self._ep = _Episode(band)
+      ep = self._ep
+      ep.n += 1
+      ep.des.append(des)
+      ep.act.append(act)
+      ep.max_out = max(ep.max_out, out)
+      ep.sat_n += out >= BAD_OUT
+      ep.pressed |= bool(cs.steeringPressed)
       return
-    a_des = abs(ts.desiredLateralAccel)
-    b = _band(v_ego)
-    cur = self._capacity[b] if self._capacity[b] is not None else laf
-    if out >= SAT_OUTPUT and a_des - a_act > SAT_ERR and a_act > 0.8:
-      est, alpha = a_act, SAT_ALPHA          # saturated: what it actually held is the limit
-    elif a_act >= LEARN_MIN_ACCEL and abs(a_des - a_act) < LEARN_MAX_ERR and 0.3 <= out < SAT_OUTPUT:
-      est, alpha = a_act / out, LEARN_ALPHA  # extrapolate this corner to full torque
+    if self._ep is not None:
+      ep, self._ep = self._ep, None
+      if ep.n * 0.05 >= EP_MIN_T:
+        self._finish_episode(ep)
+
+  def _finish_episode(self, ep):
+    d, a = np.array(ep.des), np.array(ep.act)
+    track = float(np.median(a / np.maximum(d, 1e-3)))
+    peak = float(np.max(a))
+    b, old = ep.band, self.limits[ep.band]
+    if ep.pressed or ep.sat_n * 0.05 >= 0.3 or track < BAD_TRACK:
+      new = max(LIMIT_FLOOR, min(old - LOWER_STEP, 0.9 * peak if peak < old else old - LOWER_STEP))
+      verdict = "lower"
+    elif track >= GOOD_TRACK and ep.max_out <= GOOD_OUT and peak > old:
+      new = min(LIMIT_CEIL, old + min(RAISE_STEP, peak - old))
+      verdict = "raise"
     else:
-      return
-    est = float(np.clip(est, CAP_MIN, CAP_MAX))
-    self._capacity[b] = cur + (est - cur) * alpha
-    self._dirty = True
+      new, verdict = old, "keep"
+    if new != old:
+      self.limits[b] = new
+      self._dirty = True
+    cloudlog.event("curve_learned_episode", band=b, verdict=verdict, peak=round(peak, 2), track=round(track, 2),
+                   max_out=round(ep.max_out, 2), pressed=ep.pressed, old=round(old, 2), new=round(new, 2))
 
   # ---------- control ----------
   def update(self, sm, long_enabled: bool, long_override: bool, v_ego: float, a_ego: float):
     self._frame += 1
-    self.enabled = os.path.exists(FLAG) if self._frame % 20 == 1 else self.enabled
-    laf = self._laf_default
-    try:
-      ltp = sm['liveTorqueParameters']
-      if ltp.liveValid and ltp.latAccelFactorFiltered > 0.5:
-        laf = float(ltp.latAccelFactorFiltered)
-    except Exception:
-      pass
-
-    self._learn(sm, v_ego, laf)
+    if self._frame % 20 == 1:
+      self.enabled = os.path.exists(FLAG)
+    self._learn(sm, v_ego)
     now = time.monotonic()
     if self._dirty and now - self._last_save > SAVE_PERIOD:
       self._last_save = now
       self._save()
 
-    cap = min(MARGIN * self.capacity(v_ego, laf), ABS_CAP)
-    self.cap_used = cap
+    # highway mode with hysteresis; below it the planner keeps stock SCC-Vision
+    self.highway = v_ego >= HWY_ON or (self.highway and v_ego >= HWY_OFF)
+    b = _band(v_ego)
+    limit = self.limits[b] if b is not None else LIMIT_INIT
+    self.limit_used = limit
 
     v_cand = V_CRUISE_UNSET
     self.pred_lat_at_v = 0.0
@@ -152,38 +179,41 @@ class CurveSpeedLearned:
       vx = np.maximum(np.asarray(md.velocity.x)[sel], 1.0)
       d = np.maximum(np.asarray(md.position.x)[sel], 0.0)
       k = yaw / vx
-      # also the curve we are in right now
       k_now = abs(sm['controlsState'].curvature)
       self.pred_lat_at_v = float(max(np.max(k) if len(k) else 0.0, k_now) * v_ego ** 2)
-      if v_ego > MIN_V and len(k):
-        v_allow = np.sqrt(cap / np.maximum(k, 1e-5))
-        v_now_max = np.sqrt(v_allow ** 2 + 2.0 * COMFORT_DECEL * d)
-        v_cand = float(min(np.min(v_now_max), math.sqrt(cap / max(k_now, 1e-5))))
+      if len(k):
+        v_allow = np.sqrt(limit / np.maximum(k, 1e-5))
+        d_eff = np.maximum(d - v_ego * REACTION_T, 0.0)
+        v_now_max = np.sqrt(v_allow ** 2 + 2.0 * PLAN_DECEL * d_eff)
+        v_cand = float(min(np.min(v_now_max), math.sqrt(limit / max(k_now, 1e-5))))
     except Exception:
       v_cand = V_CRUISE_UNSET
 
-    # persistence: act on the least restrictive of the last N frames, so a single-frame spike never brakes
     self._hist.append(v_cand)
     if len(self._hist) > PERSIST_FRAMES:
       self._hist.pop(0)
     v_target = max(self._hist) if len(self._hist) == PERSIST_FRAMES else V_CRUISE_UNSET
 
-    want = long_enabled and not long_override and v_target < V_CRUISE_UNSET
+    want = self.highway and long_enabled and not long_override and v_target < V_CRUISE_UNSET
     if want and (v_target < v_ego or (self.active and v_target < v_ego + RELEASE_MARGIN)):
       self.active = True
-      self.output_v_target = max(v_target, MIN_V)
-      self.output_a_target = min(a_ego, 0.0)   # let the MPC shape the braking; never start it harder than now
+      self.output_v_target = v_target
+      # braking needed to reach the allowed speed in time; never start softer than the car is already braking
+      self.output_a_target = float(np.clip(min(a_ego, (v_target - v_ego) / 2.0), -2.0, 0.0))
     else:
       self.active = False
       self.output_v_target = V_CRUISE_UNSET
       self.output_a_target = a_ego
 
+  def overrides_stock(self) -> bool:
+    """True when the planner should use this controller's target instead of stock SCC-Vision."""
+    return self.enabled and self.highway
+
   def shadow_log(self, v_ego, v_cruise, stock_active, stock_v_target):
-    """One rate-limited log line whenever either controller wants to slow down (for post-drive comparison)."""
     now = time.monotonic()
-    if (self.active or stock_active) and now - self._last_log > 0.5:
+    if self.highway and (self.active or stock_active) and now - self._last_log > 0.5:
       self._last_log = now
       cloudlog.event("curve_learned", mode="on" if self.enabled else "shadow", v=round(v_ego, 2),
                      v_cruise=round(v_cruise, 2), learned_active=self.active, learned_v=round(min(self.output_v_target, 99), 2),
-                     stock_active=stock_active, stock_v=round(min(stock_v_target, 99), 2), cap=round(self.cap_used, 2),
+                     stock_active=stock_active, stock_v=round(min(stock_v_target, 99), 2), limit=round(self.limit_used, 2),
                      pred_lat=round(self.pred_lat_at_v, 2))
