@@ -184,6 +184,7 @@ procs += [
   NativeProcess("mapd", Paths.mapd_root(), ["bash", "-c", f"{MAPD_PATH} > /dev/null 2>&1"], mapd_ready),
   PythonProcess("mapd_manager", "sunnypilot.mapd.mapd_manager", always_run),
   PythonProcess("navd", "sunnypilot.navd.navd", nav_ready),  # LOCAL PATCH: offline navigation
+  PythonProcess("bendlearnd", "sunnypilot.selfdrive.controls.bendlearnd", only_offroad),  # LOCAL PATCH: learns bends after drives
 
   # locationd
   NativeProcess("locationd_llk", "sunnypilot/selfdrive/locationd", ["./locationd"], only_onroad),

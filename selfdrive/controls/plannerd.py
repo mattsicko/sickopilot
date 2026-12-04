@@ -36,6 +36,11 @@ def main():
     drive_stats = DriveStats()
   except Exception:
     drive_stats = None
+  try:  # LOCAL PATCH (sickopilot): raw inputs for the comma's own bend memory (bendlearnd learns from them after parking)
+    from openpilot.sunnypilot.selfdrive.controls.lib.track_recorder import TrackRecorder
+    track_rec = TrackRecorder(gps_location_service, params)
+  except Exception:
+    track_rec = None
 
   while True:
     sm.update()
@@ -45,6 +50,12 @@ def main():
         drive_stats.update(sm)
       except Exception:
         drive_stats = None
+    if track_rec is not None:
+      try:
+        track_rec.update(sm)
+      except Exception:
+        cloudlog.exception("track recorder stopped")
+        track_rec = None
     if sm.updated['modelV2']:
       longitudinal_planner.update(sm)
       longitudinal_planner.publish(sm, pm)
