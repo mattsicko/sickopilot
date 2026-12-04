@@ -86,6 +86,10 @@ PLAN_DECEL = 0.8                          # m/s^2 nominal braking profile toward
 REACT_T = 0.5
 A_MIN, A_OUT = -2.5, 0.6
 JERK_IN, JERK_IN_URGENT, JERK_OUT = 0.6, 1.5, 0.5
+# recorded road: camera within this x the measured bend -> 1.5-4 s camera net uses the camera/memory average (2026-12-04).
+# 0 = OFF (default; tested 1.5: Best Road turn-in braking -1.56 -> -1.16, but test drive b0 curve 14 went 2.66 -> 2.93
+# lateral where the leave-one-out memory under-read a short sharp bend). Enable after the memory peak fix.
+CAM_MEM_TRUST = float(os.getenv("MC_CAM_MEM_TRUST", "0"))
 STAY_DECEL = 0.05                         # m/s^2: keep braking only while at least this much is still needed (2026-12-04)
 BRAKE_HORIZON_T = 8.0                     # s: bends farther than this + a PLAN_DECEL stop never ask for braking (2026-12-04)
 START_DECEL = 0.6                         # m/s^2 needed before we start acting (no long drawn-out slowdowns)
@@ -325,6 +329,25 @@ class MapCurve:
     self.with_stock = stock_pred_lat > map_pred_lat + (MEM_WITH_STOCK_MARGIN if self.recorded else WITH_STOCK_MARGIN)
     self.map_ok = True
 
+    # LOCAL PATCH (2026-12-04, Best Road): the camera's 1.5-4 s safety net boosted its reading up to 1.25x and, on bends
+    # the memory had right, demanded -1.9 m/s^2 at turn-in. On recorded road where camera and memory roughly agree
+    # (camera <= CAM_MEM_TRUST x memory) that range now plans on their average (never below the memory), unboosted,
+    # with the normal cornering table. Within 1.5 s the camera keeps its full caution (it is accurate close in and
+    # catches bends the memory smoothed), as does everything off recorded road or where the camera sees much more.
+    cam_trust = np.zeros(len(cam_k), dtype=bool)
+    cam_k_b = cam_k
+    if len(cam_k) and mem.any():
+      k_mem_cam = np.interp(cam_d, d, k_sharp)
+      mem_cam = np.interp(cam_d, d, mem.astype(float)) >= 0.99
+      cam_trust = (cam_d <= d[-1]) & mem_cam & (cam_k <= k_mem_cam * CAM_MEM_TRUST)
+      # 1.5-4 s ahead: average with the memory (no anticipation boost); within 1.5 s the camera's own reading decides
+      cam_k_b = np.where(cam_trust & (cam_t > NEAR_T), np.maximum(k_mem_cam, 0.5 * (k_mem_cam + cam_k)), cam_k)
+
+    def cam_speed(sel, k):   # camera-based speed: fair limits where blended (1.5-4 s, trusted), cautious elsewhere
+      fair = curve_speed(k, 0.0, np.inf)
+      cautious = curve_speed(k, A_CAM - A_MAP, cap_now)
+      return np.where(cam_trust[sel] & (cam_t[sel] > NEAR_T), fair, cautious)
+
     # per-point allowed speed from the range
     cap_pts = np.where(mem, np.inf, MAP_ONLY_CAP)                 # full table only where the bend is measured
     cap_now = np.inf if (self.recorded and not CAM_CAP_ALWAYS) else MAP_ONLY_CAP
@@ -333,19 +356,19 @@ class MapCurve:
     v_allow = np.minimum(0.5 * (v_sharp + v_gentle), v_sharp + DV_FIX)
     near = d < v_ego * NEAR_T
     if near.any():
-      k_cam_at = np.interp(d[near], cam_d, cam_k) if len(cam_d) else np.zeros(near.sum())
+      k_cam_at = np.interp(d[near], cam_d, cam_k_b) if len(cam_d) else np.zeros(near.sum())
       v_cam = curve_speed(k_cam_at, 0.0, cap_pts[near])
       v_allow[near] = np.minimum(v_gentle[near], v_cam)      # camera decides within (or below) the range
     # camera's own near-range points (curves the map may lack) and the curvature being driven now
     cn = cam_t <= NEAR_T
-    v_cam_pts = curve_speed(cam_k[cn], A_CAM - A_MAP, cap_now) if cn.any() else np.array([V_CRUISE_UNSET])
+    v_cam_pts = cam_speed(cn, cam_k_b[cn]) if cn.any() else np.array([V_CRUISE_UNSET])
     v_now = float(curve_speed(k_now, A_NOW - A_MAP, cap_now))
     # camera mid range as a safety net for a map that draws a bend too gently: required decel, blip-filtered
     cm = (cam_t > NEAR_T) & (cam_t <= MID_T)
     a_cam_mid = 0.0
     if cm.any():
-      k_mid = cam_k[cm] * np.interp(cam_t[cm], ANTICIPATE_T, ANTICIPATE_K)
-      v_mid = curve_speed(k_mid, A_CAM - A_MAP, cap_now)
+      k_mid = np.where(cam_trust[cm], cam_k_b[cm], cam_k[cm] * np.interp(cam_t[cm], ANTICIPATE_T, ANTICIPATE_K))
+      v_mid = cam_speed(cm, k_mid)
       dm = np.maximum(cam_d[cm] - v_ego * REACT_T, max(v_ego, 1.0))
       a_cam_mid = float(np.min((v_mid ** 2 - v_ego ** 2) / (2.0 * dm)))
     self._cam_hist.append(a_cam_mid)
