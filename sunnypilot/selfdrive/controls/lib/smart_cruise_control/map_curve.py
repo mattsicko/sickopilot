@@ -15,7 +15,8 @@ Braking builds gradually (jerk limited) and acceleration out of the curve ramps 
 
 Falls back to stock SCC-Vision (+SCC-Map) whenever: no road match, poor GPS, the path ahead ends at a junction within
 the look-ahead (it doesn't know which way you'll go), or the camera clearly sees a curve the map doesn't.
-Enabled by FLAG_DIR/map_curve (Matt Menu > Cruise). Highway speeds are left to curve_learned / stock.
+Enabled by FLAG_DIR/smart_curve (Matt Menu > Cruise > Smart Curve Speed). On highways it runs alongside curve_learned
+(lower target wins).
 """
 import math
 import os
@@ -27,7 +28,7 @@ import numpy as np
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 
 FLAG_DIR = os.getenv("SP_FLAG_DIR", "/data/panda_fw")
-FLAG = os.path.join(FLAG_DIR, "map_curve")
+FLAG = os.path.join(FLAG_DIR, "smart_curve")      # one toggle: Smart Curve Speed (also curve_learned)
 
 MPH = 0.44704
 V_MIN, V_MAX = 15 * MPH, 90 * MPH        # operating range (on highways combined with curve_learned: lower wins)

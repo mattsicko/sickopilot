@@ -1,7 +1,7 @@
 """
 LOCAL PATCH (sickopilot, 2026-12-03, v2): highway curve speed with limits learned from demonstrated curves.
 
-Enabled by the `curve_learned` flag file (Matt Menu > Cruise). Without the flag it runs in shadow mode (logs only).
+Enabled by the `smart_curve` flag file (Matt Menu > Cruise > Smart Curve Speed). Without the flag it runs in shadow mode (logs only).
 
 Why it is split by speed (from drive logs, RAV4 TSS2):
   * Back roads (< ~55 mph): the camera model only sees a tight bend's real sharpness 1-2 s before it, so stock
@@ -28,7 +28,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 
 FLAG_DIR = os.getenv("SP_FLAG_DIR", "/data/panda_fw")
-FLAG = os.path.join(FLAG_DIR, "curve_learned")
+FLAG = os.path.join(FLAG_DIR, "smart_curve")      # one toggle: Smart Curve Speed (also map_curve)
 STORE = os.path.join(FLAG_DIR, "curve_limits.json")
 
 MPH = 0.44704

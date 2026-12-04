@@ -114,16 +114,12 @@ CATALOG = [
          desc="Let the model switch automatically between ACC and Experimental mode."),
     dict(kind="bool", key="SmartCruiseControlVision", title="Smart Cruise Control – Vision",
          desc="Slow down for curves ahead using the camera's predicted path."),
-    dict(kind="flag", key="map_curve", title="Curve Speed: Map Look-Ahead", onroad=True,
+    dict(kind="flag", key="smart_curve", title="Smart Curve Speed", onroad=True,
          requires="SmartCruiseControlVision",
-         desc="Below 55 mph: uses the offline road map to see bends 8+ seconds ahead, slows gently and early toward a "
-              "sensible speed, lets the camera fine-tune close in, and eases back up after. Falls back to the standard "
-              "camera curve control near junctions or if the map and camera disagree."),
-    dict(kind="flag", key="curve_learned", title="Curve Speed: Learned Steering Limit", onroad=True,
-         requires="SmartCruiseControlVision",
-         desc="Replaces the vision curve rule above: only slows when the curve ahead needs more than 85% of what this "
-              "car's steering has been learned to hold, and ignores one-frame blips. Off = stock rule (new one still "
-              "logs what it would have done)."),
+         desc="One switch for all curve-speed improvements: knows bends ahead from the offline road map and from your own "
+              "recorded drives (learned on the home server), slows early and gently, eases back up after, and on "
+              "highways only slows when a curve needs more than this car's learned steering limit. Shows RECORDED ROAD "
+              "/ MAP / CAMERA under the MAX box. Off = stock camera curve control."),
     dict(kind="bool", key="SmartCruiseControlMap", title="Smart Cruise Control – Map",
          desc="Slow down for curves ahead using offline OpenStreetMap data (downloaded in OSM panel)."),
     dict(kind="bool", key="CustomAccIncrementsEnabled", title="Custom ACC Speed Increments",

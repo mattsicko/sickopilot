@@ -30,7 +30,7 @@ EXPAND = _opt("--expand")   # Matt Menu section: sub-page title
 SETS = _opt("--set", "")
 FLAGS = [f for f in _opt("--flags", "").split(",") if f]
 DEMO, STOPPED = "--demo" in sys.argv, "--stopped" in sys.argv
-for f in ("road_name", "steering_arc", "accel_bar"):
+for f in ("road_name", "steering_arc", "accel_bar", "smart_curve", "lane_center"):
   fp = os.path.join(os.environ["SP_FLAG_DIR"], f)
   if f in FLAGS: open(fp, "w").close()
   elif os.path.exists(fp): os.remove(fp)
