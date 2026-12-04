@@ -86,19 +86,25 @@ def review(route):
                  f"steer {sum(s.get('steer', False) for s in before)} of {len(before)} samples\n")
       line += f"  dig in: drive_review.py {route} {max(seg_no(path) - 1, 0)} {seg_no(path)}\n"
       out.append(line)
-  return "".join(out) if out else f"{route}: no flags in the logs\n"
+  return "".join(out) if out else ""
 
 
 if __name__ == "__main__":
   routes = sys.argv[1:]
   if not routes and os.path.exists(BOOKMARKS):
-    routes = sorted({json.loads(l).get("route") for l in open(BOOKMARKS) if l.strip()} - {None})
+    named = {json.loads(l).get("route") for l in open(BOOKMARKS) if l.strip()} - {None}
+    # the flag button before 2026-12-04 evening kept the FIRST drive's name while the screen app stayed up across
+    # drives, so a flag may sit in any later drive: search every route from the oldest named one on (route names
+    # start with an increasing hex counter)
+    all_routes = sorted({os.path.basename(d).rsplit("--", 1)[0] for d in glob.glob(f"{LOGS}/*--*--*")})
+    first = min((r.split("--")[0] for r in named if "--" in r), default=None)
+    routes = sorted(r for r in all_routes if first is not None and r.split("--")[0] >= first) if first else sorted(named)
   for r in routes:
     nseg = len(glob.glob(f"{LOGS}/{r}--*/rlog.zst"))
     cache = f"{OUT}/{r}.{nseg}seg.txt"   # redone when more of the drive's segments arrive
     if not os.path.exists(cache):
       txt = review(r)
-      if "no logs on simlab yet" not in txt:
+      if "no logs on simlab yet" not in txt:   # empty file = route checked, no flags
         open(cache, "w").write(txt)
     else:
       txt = open(cache).read()

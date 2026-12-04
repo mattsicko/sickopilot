@@ -55,6 +55,14 @@ class FlagButton(Widget):
       return
     self._last_tap = now
     self._flash_until = now + FLASH_S
+    # current drive: read every tap - the screen app stays up across drives, so a cached name would be the first drive's
+    try:
+      r = self._params.get("CurrentRoute")
+      route = (r.decode() if isinstance(r, bytes) else str(r)) if r else None
+    except Exception:
+      route = None
+    if route != self._route:   # new drive: the count starts over
+      self._route, self.count = route, 0
     self.count += 1
     try:
       msg = messaging.new_message('bookmarkButton')
@@ -63,9 +71,6 @@ class FlagButton(Widget):
     except Exception:
       cloudlog.exception("flag button: bookmark send failed")
     try:
-      if self._route is None:
-        r = self._params.get("CurrentRoute")
-        self._route = (r.decode() if isinstance(r, bytes) else str(r)) if r else None
       with open(BOOKMARK_FILE, "a") as f:
         f.write(json.dumps({"t": round(time.time(), 2), "mono": round(time.monotonic(), 2), "route": self._route}) + "\n")
     except Exception:
