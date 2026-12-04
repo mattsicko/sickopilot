@@ -21,3 +21,6 @@ third_party/acados/*/t_renderer filter=lfs diff=lfs merge=lfs -text
 third_party/qt5/larch64/bin/lrelease filter=lfs diff=lfs merge=lfs -text
 third_party/qt5/larch64/bin/lupdate filter=lfs diff=lfs merge=lfs -text
 third_party/catch2/include/catch2/catch.hpp filter=lfs diff=lfs merge=lfs -text
+
+# LOCAL PATCH (sickopilot): boot spinner logo stored as a plain file (no LFS on sdr)
+sunnypilot/selfdrive/assets/images/spinner_sickopilot.png !filter !diff !merge -text

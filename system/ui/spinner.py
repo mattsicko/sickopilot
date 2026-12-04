@@ -35,7 +35,8 @@ def clamp(value, min_value, max_value):
 class Spinner(Widget):
   def __init__(self):
     super().__init__()
-    self._comma_texture = gui_app.texture("../../sunnypilot/selfdrive/assets/images/spinner_sunnypilot.png", TEXTURE_SIZE, TEXTURE_SIZE)
+    # LOCAL PATCH (sickopilot, 2026-12-04): Matt's emoji instead of the sunnypilot logo while openpilot starts
+    self._comma_texture = gui_app.texture("../../sunnypilot/selfdrive/assets/images/spinner_sickopilot.png", TEXTURE_SIZE, TEXTURE_SIZE)
     self._spinner_texture = gui_app.texture("images/spinner_track.png", TEXTURE_SIZE, TEXTURE_SIZE, alpha_premultiply=True)
     self._rotation = 0.0
     self._progress: int | None = None
