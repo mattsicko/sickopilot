@@ -25,6 +25,7 @@ import time
 import numpy as np
 
 from openpilot.common.swaglog import cloudlog
+from openpilot.sunnypilot.selfdrive.controls.lib.measured_curvature import measured_curvature
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 
 FLAG_DIR = os.getenv("SP_FLAG_DIR", "/data/panda_fw")
@@ -183,7 +184,7 @@ class CurveSpeedLearned:
       vx = np.maximum(np.asarray(md.velocity.x)[sel], 1.0)
       d = np.maximum(np.asarray(md.position.x)[sel], 0.0)
       k = yaw / vx
-      k_now = abs(sm['controlsState'].curvature)
+      k_now = measured_curvature(sm, v_ego)   # gyro (steering-angle fallback)
       self.pred_lat_at_v = float(max(np.max(k) if len(k) else 0.0, k_now) * v_ego ** 2)
       if len(k):
         v_allow = np.sqrt(limit / np.maximum(k, 1e-5))

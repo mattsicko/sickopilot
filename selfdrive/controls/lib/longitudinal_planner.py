@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import math
+import os
+import time
 import numpy as np
 
 import cereal.messaging as messaging
@@ -9,7 +11,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
-from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, get_T_FOLLOW
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
@@ -64,6 +66,13 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.a_desired = init_a
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.prev_accel_clip = [ACCEL_MIN, ACCEL_MAX]
+    try:  # LOCAL PATCH (sickopilot): smooth approach to a slower car ahead
+      from openpilot.sunnypilot.selfdrive.controls.lib.lead_approach import LeadApproach
+      self._lead_approach = LeadApproach(DT_MDL)
+    except Exception:
+      self._lead_approach = None
+    self._lead_flag_t = 0.0
+    self._lead_on = True
     self.output_a_target = 0.0
     self.output_should_stop = False
 
@@ -182,6 +191,27 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     else:
       output_a_target = min(output_a_target_mpc, output_a_target_e2e)
       self.output_should_stop = output_should_stop_e2e or output_should_stop_mpc
+
+    # LOCAL PATCH (sickopilot, 2026-12-04): Matt's Smooth Braking Tune (stock planner only, not
+    # Experimental mode). Hands straight back to stock for cut-ins / fast closing / a braking lead. Flag smooth_lead_off.
+    if mode == 'acc' and not reset_state and self._lead_approach is not None:
+      try:
+        now = time.monotonic()
+        if now - self._lead_flag_t > 2.0:
+          self._lead_flag_t = now
+          self._lead_on = not os.path.exists(os.path.join(os.getenv("SP_FLAG_DIR", "/data/panda_fw"), "smooth_lead_off"))
+        if self._lead_on:
+          output_a_target = self._lead_approach.update(output_a_target, v_ego, sm['radarState'].leadOne,
+                                                       get_T_FOLLOW(sm['selfdriveState'].personality))
+          if self._lead_approach.active:   # keep the MPC planning from where the car really is
+            self.v_desired_filter.x = v_ego
+            self.a_desired = float(output_a_target)
+      except Exception:
+        cloudlog.exception("sickopilot: lead approach failed")
+        self._lead_approach = None
+    elif self._lead_approach is not None:
+      self._lead_approach.a_out = float(output_a_target)
+      self._lead_approach.active = False
 
     for idx in range(2):
       accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)

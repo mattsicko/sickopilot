@@ -13,6 +13,7 @@ from cereal import messaging, custom
 from opendbc.car import structs
 from openpilot.common.constants import CV
 from openpilot.common.swaglog import cloudlog
+from openpilot.sunnypilot.selfdrive.controls.lib.measured_curvature import measured_curvature
 VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.VisionState  # LOCAL PATCH
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.sunnypilot.selfdrive.controls.lib.dec.dec import DynamicExperimentalController
@@ -39,6 +40,11 @@ class LongitudinalPlannerSP:
       self.curve = CurveSpeedLearned(CP)
     except Exception:
       self.curve = None
+    try:  # LOCAL PATCH (sickopilot): drive at your own speed for each posted limit
+      from openpilot.sunnypilot.selfdrive.controls.lib.limit_speed import LimitSpeed
+      self.limit_speed = LimitSpeed()
+    except Exception:
+      self.limit_speed = None
     try:  # LOCAL PATCH (sickopilot): back-road curve speed from offline road lines + camera (flag map_curve)
       from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.map_curve import MapCurve
       self.map_curve = MapCurve()
@@ -98,7 +104,7 @@ class LongitudinalPlannerSP:
         cam_k = np.abs(np.asarray(md.orientationRate.z)) / np.maximum(np.asarray(md.velocity.x), 1.0)
         sel = cam_t <= 7.0
         in_charge = self.map_curve.update(long_enabled, long_override, v_ego, a_ego, v_cruise, cam_t[sel], cam_k[sel],
-                                          abs(sm['controlsState'].curvature), self.scc.vision.max_pred_lat_acc,
+                                          measured_curvature(sm, v_ego), self.scc.vision.max_pred_lat_acc,
                                           a_lat_limit=self.curve.limit_used if highway else None)
         if in_charge and highway:
           if self.map_curve.active and self.map_curve.output_v_target < vision_v:
@@ -112,6 +118,10 @@ class LongitudinalPlannerSP:
           map_v, map_a = V_CRUISE_UNSET, a_ego
         self._map_curve_log(v_ego)
         self.map_curve.publish_source()
+        try:  # LOCAL PATCH: planned turn speed for the driving screen (shown engaged or not)
+          self.map_curve.publish_turn(self.map_curve.turn_speed(v_ego, cam_t[sel], cam_k[sel], measured_curvature(sm, v_ego)))
+        except Exception:
+          cloudlog.exception("turn speed failed")
       except Exception:
         cloudlog.exception("map_curve failed; using stock")
         self.map_curve = None
@@ -124,11 +134,23 @@ class LongitudinalPlannerSP:
     self.sla.update(long_enabled, long_override, v_ego, a_ego, v_cruise_cluster, self.resolver.speed_limit,
                     self.resolver.speed_limit_final_last, has_speed_limit, self.resolver.distance, self.events_sp)
 
+    sla_v, sla_a = self.sla.output_v_target, self.sla.output_a_target
+    if self.limit_speed is not None:  # LOCAL PATCH (sickopilot): your own speed for each posted limit (flag limit_speed)
+      try:
+        r = self.resolver
+        lim = r.speed_limit if (r.speed_limit_valid and r.speed_limit > 0) else (r.speed_limit_last if r.speed_limit_last_valid else 0.0)
+        ls_v = self.limit_speed.update(float(lim), v_ego, bool(long_enabled and not long_override), time.monotonic())
+        if ls_v < sla_v:
+          sla_v, sla_a = ls_v, a_ego
+      except Exception:
+        cloudlog.exception("limit_speed failed")
+        self.limit_speed = None
+
     targets = {
       LongitudinalPlanSource.cruise: (v_cruise, a_ego),
       LongitudinalPlanSource.sccVision: (vision_v, vision_a),
       LongitudinalPlanSource.sccMap: (map_v, map_a),
-      LongitudinalPlanSource.speedLimitAssist: (self.sla.output_v_target, self.sla.output_a_target),
+      LongitudinalPlanSource.speedLimitAssist: (sla_v, sla_a),
     }
 
     self.source = min(targets, key=lambda k: targets[k][0])

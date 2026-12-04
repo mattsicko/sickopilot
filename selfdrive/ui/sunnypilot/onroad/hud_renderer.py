@@ -16,7 +16,6 @@ from openpilot.selfdrive.ui.sunnypilot.onroad.developer_ui import DeveloperUiRen
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 
-SEARCH_BTN_SIZE = 140
 
 
 def _try(factory):
@@ -42,13 +41,18 @@ class HudRendererSP(HudRenderer):
     self._road_name = _try(RoadNameRenderer)
     from openpilot.selfdrive.ui.sunnypilot.onroad.road_source import RoadSourceIndicator
     self._road_source = _try(RoadSourceIndicator)  # LOCAL PATCH: recorded road / map / camera curve-speed source
+    from openpilot.selfdrive.ui.sunnypilot.onroad.turn_speed import TurnSpeedChip
+    self._turn = _try(TurnSpeedChip)  # LOCAL PATCH (2026-12-04): planned speed for the turn ahead
     from openpilot.selfdrive.ui.sunnypilot.battery_voltage import BatteryVoltageChip
     self._battery = _try(lambda: BatteryVoltageChip(58, bg=rl.Color(0, 0, 0, 150), running=True))  # LOCAL PATCH
+    from openpilot.selfdrive.ui.sunnypilot.onroad.speed_limit_sign import SpeedLimitSign
+    self._speed_limit = _try(SpeedLimitSign)  # LOCAL PATCH: posted speed limit next to MAX
     self._rocket_fuel = _try(RocketFuel)
     self._torque_bar = _try(lambda: TorqueBar(scale=3.0, always=True))
     self._broken: set[str] = set()
-    from openpilot.selfdrive.ui.sunnypilot.nav_search import SearchButton
-    self._search_btn = _try(lambda: SearchButton(SEARCH_BTN_SIZE))
+    # LOCAL PATCH (2026-12-04): GPS satellites under the experimental-mode button (search button removed - no navigation)
+    from openpilot.selfdrive.ui.sunnypilot.gps_satellites import SatelliteChip
+    self._sats = _try(lambda: SatelliteChip(58, bg=rl.Color(0, 0, 0, 150)))
 
   def _safe(self, name, fn):
     if name in self._broken:
@@ -69,6 +73,8 @@ class HudRendererSP(HudRenderer):
       self._safe("circular_alerts", self._circular_alerts.update)
     if self._road_source:
       self._safe("road_source", self._road_source.update)
+    if self._turn:
+      self._safe("turn_speed", lambda: self._turn.update(float(ui_state.sm['carState'].vEgo)))
     if self._road_name and ui_state.road_name_toggle:
       self._safe("road_name", self._road_name.update)
 
@@ -91,19 +97,27 @@ class HudRendererSP(HudRenderer):
       self._safe("turn_signals", lambda: self._turn_signals.render(rect))
     if self._circular_alerts:
       self._safe("circular_alerts", lambda: self._circular_alerts.render(rect))
-    if self._road_source:
-      self._safe("road_source", lambda: self._road_source.render(rect))
-    if self._battery:  # LOCAL PATCH: battery voltage under the MAX box / curve-source pill
-      shown = bool(self._road_source) and self._road_source.source in ("recorded", "map", "camera")
-      by = rect.y + 45 + 204 + 22 + ((58 + 14) if shown else 0)
+    if self._speed_limit:
+      self._safe("speed_limit", lambda: self._speed_limit.render(rect))
+    # LOCAL PATCH: stack under the MAX box: curve-source pill, turn speed, battery voltage
+    by = rect.y + 45 + 204 + 22
+    if self._speed_limit and getattr(self._speed_limit, "tag_visible", False):
+      by = rect.y + 45 + 204 + 12 + 52 + 16      # below the speed limit sign's DRIVING tag
+    if self._road_source and self._road_source.source in ("recorded", "map", "camera"):
+      y_src = by
+      self._safe("road_source", lambda: self._road_source.render(rect, y_src))
+      by += 58 + 14
+    if self._turn and self._turn.visible:
+      y_turn = by
+      self._safe("turn_speed", lambda: self._turn.render(rect.x + 60, y_turn))
+      by += 58 + 14
+    if self._battery:
       self._safe("battery", lambda: self._battery.render(rect.x + 60, by))
     if self._rocket_fuel and ui_state.rocket_fuel:
       self._safe("accel_bar", lambda: self._rocket_fuel.render(rect, ui_state.sm))
-    if self._search_btn:  # LOCAL PATCH: destination search, left of the experimental-mode button
-      x = rect.x + rect.width - UI_CONFIG.border_size - UI_CONFIG.button_size - 40 - SEARCH_BTN_SIZE
-      y = rect.y + UI_CONFIG.border_size + (UI_CONFIG.button_size - SEARCH_BTN_SIZE) / 2
-      self._search_btn.set_position(x, y)
-      self._safe("search_button", self._search_btn.render)
-
-  def user_interacting(self) -> bool:
-    return super().user_interacting() or bool(self._search_btn and self._search_btn.is_pressed)
+    if self._sats:  # right side, under the experimental-mode button
+      def _draw_sats():
+        w = self._sats.width()
+        x = rect.x + rect.width - UI_CONFIG.border_size - UI_CONFIG.button_size / 2 - w / 2
+        self._sats.render(x, rect.y + UI_CONFIG.border_size + UI_CONFIG.button_size + 24)
+      self._safe("satellites", _draw_sats)

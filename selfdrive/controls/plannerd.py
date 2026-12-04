@@ -27,12 +27,24 @@ def main():
   longitudinal_planner = LongitudinalPlanner(CP, CP_SP)
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance', 'longitudinalPlanSP'])
   sm = messaging.SubMaster(['carControl', 'carState', 'controlsState', 'liveParameters', 'radarState', 'modelV2', 'selfdriveState',
-                            'liveMapDataSP', 'carStateSP', 'liveTorqueParameters', gps_location_service],
+                            'liveMapDataSP', 'carStateSP', 'liveTorqueParameters', gps_location_service,
+                            'livePose'],  # LOCAL PATCH (sickopilot): gyro for measured curvature
                            poll='carState')
+
+  try:  # LOCAL PATCH (sickopilot): per-drive stats for the home screen card
+    from openpilot.sunnypilot.selfdrive.controls.lib.drive_stats import DriveStats
+    drive_stats = DriveStats()
+  except Exception:
+    drive_stats = None
 
   while True:
     sm.update()
     longitudinal_planner.sla.update_car_state(sm['carState'])
+    if drive_stats is not None:
+      try:
+        drive_stats.update(sm)
+      except Exception:
+        drive_stats = None
     if sm.updated['modelV2']:
       longitudinal_planner.update(sm)
       longitudinal_planner.publish(sm, pm)

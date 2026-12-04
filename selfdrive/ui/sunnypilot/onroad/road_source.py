@@ -43,7 +43,7 @@ class RoadSourceIndicator:
     except OSError:
       self.source = "off"
 
-  def render(self, rect: rl.Rectangle):
+  def render(self, rect: rl.Rectangle, y=None):
     style = STYLE.get(self.source)
     if style is None:
       return
@@ -52,7 +52,8 @@ class RoadSourceIndicator:
     dot = 14
     w = sz.x + dot * 2 + 44
     x = rect.x + 60
-    y = rect.y + 45 + 204 + 22          # under the MAX box (see HudRenderer._draw_set_speed)
+    if y is None:
+      y = rect.y + 45 + 204 + 22        # under the MAX box (see HudRenderer._draw_set_speed)
     r = rl.Rectangle(x, y, w, H)
     rl.draw_rectangle_rounded(r, 0.5, 10, rl.Color(0, 0, 0, 150))
     rl.draw_rectangle_rounded_lines_ex(r, 0.5, 10, 3, rl.Color(color.r, color.g, color.b, 200))

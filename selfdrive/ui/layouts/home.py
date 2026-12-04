@@ -54,20 +54,16 @@ class HomeLayout(Widget):
 
     self.update_notif_rect = rl.Rectangle(0, 0, 200, HEADER_HEIGHT - 10)
     self.alert_notif_rect = rl.Rectangle(0, 0, 220, HEADER_HEIGHT - 10)
-    try:  # LOCAL PATCH: destination search button in the header
-      from openpilot.selfdrive.ui.sunnypilot.nav_search import SearchButton
-      self._search_btn = SearchButton(HEADER_HEIGHT, bg=rl.Color(51, 51, 51, 255))
-    except Exception:
-      self._search_btn = None
+    self._sats = None  # LOCAL PATCH (2026-12-04): search button removed (no navigation); GPS is off when parked
     try:  # LOCAL PATCH: car battery voltage chip in the header
       from openpilot.selfdrive.ui.sunnypilot.battery_voltage import BatteryVoltageChip
       self._battery = BatteryVoltageChip(HEADER_HEIGHT)
     except Exception:
       self._battery = None
 
-    try:  # LOCAL PATCH: "Where to?" navigation card instead of the comma prime ad
-      from openpilot.selfdrive.ui.sunnypilot.nav_search import WhereToCard
-      self._prime_widget = WhereToCard()
+    try:  # LOCAL PATCH (2026-12-04): "Last Drive" summary card instead of the comma prime ad (navigation card removed)
+      from openpilot.selfdrive.ui.sunnypilot.drive_summary import DriveSummaryCard
+      self._prime_widget = DriveSummaryCard()
     except Exception:
       self._prime_widget = PrimeWidget()
     self._setup_widget = SetupWidget()
@@ -185,24 +181,22 @@ class HomeLayout(Widget):
       text_y = self.alert_notif_rect.y + (self.alert_notif_rect.height - text_size.y) // 2
       rl.draw_text_ex(font, alert_text, rl.Vector2(int(text_x), int(text_y)), HEAD_BUTTON_FONT_SIZE, 0, rl.WHITE)
 
-    # LOCAL PATCH: destination search button after the notification chips
-    if self._search_btn is not None:
-      sx = self.header_rect.x
-      if self.update_available:
-        sx += self.update_notif_rect.width + 20
-      if self.alert_count > 0:
-        sx = self.alert_notif_rect.x + self.alert_notif_rect.width + 20
-      self._search_btn.set_position(sx, self.header_rect.y)
-      self._search_btn.render()
-      version_text_width = min(version_text_width, self.header_rect.x + self.header_rect.width - (sx + HEADER_HEIGHT + SPACING))
-      # LOCAL PATCH: car battery voltage chip right after the search button
-      if self._battery is not None:
-        try:
-          bx = sx + HEADER_HEIGHT + 20
-          bw = self._battery.render(bx, self.header_rect.y)
-          version_text_width = min(version_text_width, self.header_rect.x + self.header_rect.width - (bx + bw + SPACING))
-        except Exception:
-          self._battery = None
+    # LOCAL PATCH: car battery chip after the notification chips
+    sx = self.header_rect.x
+    if self.update_available:
+      sx += self.update_notif_rect.width + 20
+    if self.alert_count > 0:
+      sx = self.alert_notif_rect.x + self.alert_notif_rect.width + 20
+    for chip in ("_sats", "_battery"):
+      c = getattr(self, chip)
+      if c is None:
+        continue
+      try:
+        cw = c.render(sx, self.header_rect.y)
+        sx += cw + 20
+        version_text_width = min(version_text_width, self.header_rect.x + self.header_rect.width - (sx + SPACING))
+      except Exception:
+        setattr(self, chip, None)
 
     # Version text (right aligned)
     if self.update_available or self.alert_count > 0:

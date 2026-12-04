@@ -26,6 +26,29 @@ from openpilot.system.ui.widgets.list_view import ToggleAction, button_item
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 
 FLAG_DIR = os.getenv("SP_FLAG_DIR", "/data/panda_fw")   # env override = desktop preview
+
+try:  # LOCAL PATCH (sickopilot): per-limit speed table (stored in FLAG_DIR/speed_table.json)
+  from openpilot.sunnypilot.selfdrive.controls.lib import limit_speed as _ls
+except Exception:
+  _ls = None
+from openpilot.system.ui.sunnypilot.widgets.option_control import OptionControlSP
+
+
+class _TableSpeedControl(OptionControlSP):
+  """+/- control for one row of the speed table (not a Params key)."""
+  def __init__(self, limit, enabled):
+    super().__init__("SpeedLimitValueOffset", limit, min(limit + 25, 90), 1, enabled,
+                     label_callback=lambda v: f"{v} mph")
+    self.limit = limit
+    self.current_value = _ls.read_table()[limit]
+
+  def set_value(self, value: int):
+    if self.min_value <= value <= self.max_value:
+      self.current_value = value
+      try:
+        _ls.write_entry(self.limit, value)
+      except OSError:
+        pass
 LOCK_COLOR = rl.Color(255, 170, 60, 255)
 
 
@@ -108,6 +131,10 @@ CATALOG = [
   ("Cruise & Speed", [
     dict(kind="enum", key="LongitudinalPersonality", title="Driving Personality", onroad=True, needs_long=True,
          buttons=["Aggressive", "Standard", "Relaxed"], desc="Following distance / acceleration style."),
+    dict(kind="flag", key="smooth_lead_off", invert=True, title="Matt's Smooth Braking Tune", onroad=True, needs_long=True,
+         desc="When you catch up to a slower car, start easing off early and gently, then firm up as the gap closes, "
+              "arriving at your normal following distance. Cut-ins, fast closing and a car braking hard ahead still get "
+              "full stock braking immediately. Off = stock behaviour."),
     dict(kind="bool", key="ExperimentalMode", title="Experimental Mode", onroad=True, needs_long=True, confirm=True,
          desc="End-to-end longitudinal: the model controls speed (slows for turns, stops at lights). Alpha quality; mistakes should be expected."),
     dict(kind="bool", key="DynamicExperimentalControl", title="Dynamic Experimental Control (DEC)",
@@ -139,6 +166,13 @@ CATALOG = [
          desc="Pressing the gas disengages sickopilot."),
   ]),
   ("Speed Limit", [
+    dict(kind="flag", key="limit_speed", title="Drive at My Speed for Each Limit", onroad=True, needs_long=True,
+         desc="When a speed limit is known (car's sign camera and/or map, see Speed Limit Source), cruise drives at the "
+              "speed you choose below for that limit. Your MAX is still the ceiling, so set it high. No limit known = MAX "
+              "as usual. A new limit must be seen for 2 s first; slowing down for a lower limit is gentle. "
+              "Best with Speed Limit Mode set to Info."),
+    *[dict(kind="limittable", key="limit_speed", limit=lim, title=f"{lim} mph limit: drive at", onroad=True, requires="limit_speed",
+           desc=f"Speed to drive when the posted limit is {lim} mph.") for lim in (_ls.LIMITS_MPH if _ls else ())],
     dict(kind="enum", key="SpeedLimitMode", title="Speed Limit Mode", buttons=["Off", "Info", "Warning", "Assist"],
          desc="Info: show limit. Warning: alert when over. Assist: adjust set speed to the limit."),
     dict(kind="enum", key="SpeedLimitPolicy", title="Speed Limit Source",
@@ -160,8 +194,8 @@ CATALOG = [
          desc="Don't draw the current speed on the driving screen."),
     dict(kind="flag", key="steering_arc", title="Steering Arc", onroad=True,
          desc="Arc at the bottom of the screen showing how hard sickopilot is steering."),
-    dict(kind="flag", key="accel_bar", title="Acceleration Bar", onroad=True,
-         desc="Bar on the left edge: green when accelerating, red when braking."),
+    dict(kind="flag", key="accel_bar", title="Gas / Brake Strip", onroad=True,
+         desc="Strip on the left edge: green = accelerating (your foot or cruise), red = braking, blue = coasting."),
     dict(kind="flag", key="adjacent_speeds_off", invert=True, title="Adjacent Lane Speeds", onroad=True,
          desc="Small speed badges on the nearest car in the lane to your left and right (from the car's radar). "
               "Red when that car is slower than you."),
@@ -297,8 +331,8 @@ class SectionLayout(Widget):
     return rows
 
   def _key_ok(self, e) -> bool:
-    if e["kind"] in ("flag", "flagenum"):
-      return os.path.isdir(FLAG_DIR)
+    if e["kind"] in ("flag", "flagenum", "limittable"):
+      return os.path.isdir(FLAG_DIR) and (e["kind"] != "limittable" or _ls is not None)
     try:
       self._params.check_key(e["key"])
       return True
@@ -345,6 +379,8 @@ class SectionLayout(Widget):
                                     button_width=max(220, min(300, 1500 // len(e["buttons"]))),
                                     callback=lambda i, e=e: self._flagenum_set(e, i))
       row.action_item.set_enabled(en)
+    elif k == "limittable":
+      row = ListItemSP(title=e["title"], description=e.get("desc"), action_item=_TableSpeedControl(e["limit"], en))
     elif k == "enum":
       row = multiple_button_item_sp(e["title"], e.get("desc", ""), e["buttons"], param=e["key"],
                                     button_width=max(220, min(300, 1500 // len(e["buttons"]))))
@@ -410,6 +446,8 @@ class SectionLayout(Widget):
           a.set_state(os.path.exists(os.path.join(FLAG_DIR, e["key"])) != e.get("invert", False))
         elif k == "flagenum":
           a.selected_button = self._flagenum_get(e)
+        elif k == "limittable":
+          a.current_value = _ls.read_table()[e["limit"]]
         elif k == "enum":
           a.selected_button = int(self._params.get(e["key"], return_default=True) or 0)
         elif k == "map":

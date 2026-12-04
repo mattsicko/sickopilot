@@ -28,7 +28,8 @@ import numpy as np
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 
 FLAG_DIR = os.getenv("SP_FLAG_DIR", "/data/panda_fw")
-FLAG = os.path.join(FLAG_DIR, "smart_curve")      # one toggle: Smart Curve Speed (also curve_learned)
+FLAG = os.path.join(FLAG_DIR, "smart_curve")
+      # one toggle: Smart Curve Speed (also curve_learned)
 
 MPH = 0.44704
 V_MIN, V_MAX = 15 * MPH, 90 * MPH        # operating range (on highways combined with curve_learned: lower wins)
@@ -85,6 +86,8 @@ PLAN_DECEL = 0.8                          # m/s^2 nominal braking profile toward
 REACT_T = 0.5
 A_MIN, A_OUT = -2.5, 0.6
 JERK_IN, JERK_IN_URGENT, JERK_OUT = 0.6, 1.5, 0.5
+STAY_DECEL = 0.05                         # m/s^2: keep braking only while at least this much is still needed (2026-12-04)
+BRAKE_HORIZON_T = 8.0                     # s: bends farther than this + a PLAN_DECEL stop never ask for braking (2026-12-04)
 START_DECEL = 0.6                         # m/s^2 needed before we start acting (no long drawn-out slowdowns)
 # camera mid range (NEAR_T..MID_T s): it sees bends gentler the further out they are, so scale it up (as curve_learned)
 MID_T = 4.0
@@ -97,6 +100,8 @@ MEM_SHARP = float(os.getenv("MC_MEM_SHARP", "1.10"))
 MEM_GENTLE = 1.05
 MEM_WITH_STOCK_MARGIN = 0.5               # recorded road: stock joins only if the camera sees clearly more than recorded
 SOURCE_FILE = os.getenv("SP_ROAD_SOURCE_FILE", "/dev/shm/sp_road_source")   # read by the driving-screen indicator
+TURN_FILE = os.getenv("SP_TURN_SPEED_FILE", "/dev/shm/sp_turn_speed")        # planned speed for the turn ahead (m/s)
+TURN_LOOK_T, TURN_LOOK_MIN = 8.0, 120.0   # s / m ahead the driving-screen turn speed covers
 WITH_STOCK_MARGIN = -0.3                  # m/s^2: camera predicts this much more lateral accel than the map -> stock too
 EXIT_DECEL = 0.4                          # m/s^2: don't speed up more than could be gently shed before the next bend
 SNAP_OK_M, GPS_ACC_OK, FIX_MAX_AGE = 15.0, 15.0, 1.5
@@ -223,6 +228,54 @@ class MapCurve:
       except OSError:
         pass
 
+  def turn_speed(self, v_ego, cam_t, cam_k, k_now, now=None):
+    """LOCAL PATCH (2026-12-04): slowest speed the model plans for the turn(s) within TURN_LOOK_T s ahead (m/s), engaged or
+    not, for the driving screen. Same per-point math as update(): recorded/map line + camera close in + the curve being
+    driven now; camera only when there is no road match. None if the controller is off or too slow to matter."""
+    now = time.monotonic() if now is None else now
+    if not self.enabled or v_ego < V_MIN:
+      return None
+    cam_t = np.asarray(cam_t, dtype=float); cam_k = np.asarray(cam_k, dtype=float)
+    cam_d = cam_t * v_ego
+    cap_now = np.inf if (self.recorded and not CAM_CAP_ALWAYS) else MAP_ONLY_CAP
+    v = [float(curve_speed(k_now, A_NOW - A_MAP, cap_now))]
+    if len(cam_k):
+      cn = cam_t <= NEAR_T
+      if cn.any():
+        v.append(float(np.min(curve_speed(cam_k[cn], A_CAM - A_MAP, cap_now))))
+    with self._lock:
+      road = self._road
+    if road is not None and now - road[7] <= FIX_MAX_AGE and road[6] <= SNAP_OK_M:
+      odo_fix, s, k_sharp, k_gentle = road[:4]
+      mem = road[8] if len(road) > 8 else np.zeros(len(s), dtype=bool)
+      d = s - (self._odo - odo_fix)
+      sel = (d > -5.0) & (d <= max(v_ego * TURN_LOOK_T, TURN_LOOK_MIN))
+      if sel.sum() >= 2:
+        d, k_sharp, k_gentle, mem = np.maximum(d[sel], 0.0), k_sharp[sel], k_gentle[sel], mem[sel]
+        cap_pts = np.where(mem, np.inf, MAP_ONLY_CAP)
+        v_sharp, v_gentle = curve_speed(k_sharp, 0.0, cap_pts), curve_speed(k_gentle, 0.0, cap_pts)
+        v_allow = np.minimum(0.5 * (v_sharp + v_gentle), v_sharp + DV_FIX)
+        near = d < v_ego * NEAR_T
+        if near.any() and len(cam_d):
+          v_allow[near] = np.minimum(v_gentle[near], curve_speed(np.interp(d[near], cam_d, cam_k), 0.0, cap_pts[near]))
+        v.append(float(np.min(v_allow)))
+    elif len(cam_k):   # no road match: what the camera sees out to TURN_LOOK_T
+      v.append(float(np.min(curve_speed(cam_k, A_CAM - A_MAP, MAP_ONLY_CAP))))
+    return min(v)
+
+  def publish_turn(self, v_turn):
+    """writes the turn speed (m/s, or empty) for the driving screen, at most 4x a second."""
+    t = time.monotonic()
+    if t - getattr(self, "_turn_t", 0.0) < 0.25:
+      return
+    self._turn_t = t
+    try:
+      with open(TURN_FILE + ".tmp", "w") as f:
+        f.write("" if v_turn is None else f"{v_turn:.2f}")
+      os.replace(TURN_FILE + ".tmp", TURN_FILE)
+    except OSError:
+      pass
+
   def update(self, long_enabled, long_override, v_ego, a_ego, v_cruise, cam_t, cam_k, k_now, stock_pred_lat=0.0, now=None,
              a_lat_limit=None):
     """cam_t/cam_k: camera-predicted curvature (abs, 1/m) vs time ahead (s); stock_pred_lat: stock SCC-Vision's predicted
@@ -305,7 +358,10 @@ class MapCurve:
     d_floor = max(v_ego * 1.0, 1.0)
     d_eff = np.maximum(d - v_ego * REACT_T, d_floor)
     a_need_pts = (v_allow ** 2 - v_ego ** 2) / (2.0 * d_eff)
-    a_need = float(np.min(a_need_pts))
+    # LOCAL PATCH (2026-12-04, Best Road): a slow bend far down the road (1-2 km) used to keep "braking" alive at -0.01
+    # after a sharp turn, so the car never sped back up. Only bends within braking reach count.
+    in_reach = d <= v_ego * BRAKE_HORIZON_T + v_ego ** 2 / (2.0 * PLAN_DECEL)
+    a_need = float(np.min(a_need_pts[in_reach])) if in_reach.any() else 0.0
     if cn.any():
       dc = np.maximum(cam_d[cn] - v_ego * REACT_T, d_floor)
       a_need = min(a_need, float(np.min((v_cam_pts ** 2 - v_ego ** 2) / (2.0 * dc))))
@@ -314,7 +370,7 @@ class MapCurve:
       a_need = min(a_need, (v_now - v_ego) / 1.0)
     v_lim_now = float(min(np.min(np.sqrt(v_allow ** 2 + 2 * EXIT_DECEL * d_eff)), v_now, np.min(v_cam_pts)))
 
-    if a_need < -START_DECEL or (self.braking and a_need < 0.0):
+    if a_need < -START_DECEL or (self.braking and a_need < -STAY_DECEL):
       self.braking, self.exiting = True, False
       target_a = max(a_need, A_MIN)
     elif self.braking or self.exiting:
