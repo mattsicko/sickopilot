@@ -58,8 +58,17 @@ def set_firmness(i):
   A_LAT = A_LAT_BASE * FIRMNESS_SCALE[i] * float(os.getenv("MC_A_SCALE", "1.0"))
 
 
+# LOCAL PATCH (2026-12-04 evening, drives b6/b9 flags): steering ceiling under every Curve Cornering setting. Measured on
+# 19 drives (a7-b9), engaged: the RAV4 tracks the requested lateral accel cleanly up to ~2.2 m/s^2 at 25-40 mph (8% of
+# samples at full torque; 2.4 -> 23%, 2.8 -> 62%) and ~2.4-2.5 at 40-55 mph (2.4 -> 5%, 2.8 -> 38%). Firmest (x1.2)
+# planned 2.8-3.0 there; the car then braked mid-turn when the camera check (2.1) saw the bend.
+A_CEIL_MPH = np.array([25.0, 40.0, 55.0])
+A_CEIL = np.array([float(x) for x in os.getenv("MC_A_CEIL", "2.2,2.3,2.5").split(",")])
+
+
 def a_lat_at(v):
-  return np.interp(np.asarray(v) / MPH, A_LAT_MPH, A_LAT)
+  vm = np.asarray(v) / MPH
+  return np.minimum(np.interp(vm, A_LAT_MPH, A_LAT), np.interp(vm, A_CEIL_MPH, A_CEIL))
 
 
 def curve_speed(k, extra=0.0, cap=np.inf):
@@ -72,7 +81,10 @@ def curve_speed(k, extra=0.0, cap=np.inf):
   return v
 
 
-CAM_CAP_ALWAYS = os.getenv("MC_CAM_CAP_ALWAYS", "1") == "1"   # camera catches stay cautious even on recorded road
+# camera catches capped at the map-only limit even on recorded road. OFF since 2026-12-04 evening: with the steering
+# ceiling the plan never exceeds what the car can steer, and a capped camera (2.1) below the plan (up to 2.5) braked
+# mid-turn on bends the memory had right (b9 flags 2/6/7). Recorded road: camera allows the plan + (A_CAM - A_MAP).
+CAM_CAP_ALWAYS = os.getenv("MC_CAM_CAP_ALWAYS", "0") == "1"
 MAP_ONLY_CAP = float(os.getenv("MC_MAP_ONLY_CAP", "1.9"))   # map-only stretches: never plan firmer than this
 A_MAP = 1.9                               # m/s^2 lateral target for planned curve speeds
 A_CAM = 2.1                               # m/s^2 limit applied to what the camera measures close in
@@ -132,6 +144,7 @@ class MapCurve:
     self._road = None             # (odo_at_fix, s, k_sharp, k_gentle, path_len, ended_at_junction, snap_dist, mono_t)
     self.with_stock = False
     self.recorded = False
+    self.recorded_sure = False
     self.firmness = read_firmness()
     set_firmness(self.firmness)
     self.source = "off"
@@ -250,7 +263,7 @@ class MapCurve:
       return None
     cam_t = np.asarray(cam_t, dtype=float); cam_k = np.asarray(cam_k, dtype=float)
     cam_d = cam_t * v_ego
-    cap_now = np.inf if (self.recorded and not CAM_CAP_ALWAYS) else MAP_ONLY_CAP
+    cap_now = np.inf if (getattr(self, "recorded_sure", False) and not CAM_CAP_ALWAYS) else MAP_ONLY_CAP
     v = [float(curve_speed(k_now, A_NOW - A_MAP, cap_now))]
     if len(cam_k):
       cn = cam_t <= NEAR_T
@@ -295,7 +308,7 @@ class MapCurve:
     max lateral accel. Returns True if this controller is in charge; self.with_stock=True means stock vision's target
     must still be applied as well (camera sees more curve than the map -> map may be wrong here)."""
     self.with_stock = False
-    self.recorded = False
+    self.recorded = self.recorded_sure = False
     self._frame += 1
     # lateral limits: back roads use the fixed ones; on highways the caller passes curve_learned's learned limit
     # (a_lat_limit is accepted for compatibility; the speed-dependent A_LAT table is used on every road)
@@ -324,6 +337,8 @@ class MapCurve:
     d, k_sharp, k_gentle, mem, mem_sure = np.maximum(d[sel], 0.0), k_sharp[sel], k_gentle[sel], mem[sel], mem_sure[sel]
     near_mem = d <= max(100.0, v_ego * 5.0)
     self.recorded = bool(near_mem.any() and np.mean(mem[near_mem]) >= 0.8)
+    # the bends just ahead were measured on CAM_MEM_MIN_PASSES+ drives: only then may the camera net relax to the plan
+    self.recorded_sure = bool(near_mem.any() and np.mean(mem_sure[near_mem]) >= 0.8)
     if len(d) < 4:
       self.why = "path too short"; self.reset(a_ego); return False
     look = v_ego * 8.0
@@ -360,7 +375,7 @@ class MapCurve:
 
     # per-point allowed speed from the range
     cap_pts = np.where(mem, np.inf, MAP_ONLY_CAP)                 # full table only where the bend is measured
-    cap_now = np.inf if (self.recorded and not CAM_CAP_ALWAYS) else MAP_ONLY_CAP
+    cap_now = np.inf if (self.recorded_sure and not CAM_CAP_ALWAYS) else MAP_ONLY_CAP
     v_sharp = curve_speed(k_sharp, 0.0, cap_pts)
     v_gentle = curve_speed(k_gentle, 0.0, cap_pts)
     v_allow = np.minimum(0.5 * (v_sharp + v_gentle), v_sharp + DV_FIX)

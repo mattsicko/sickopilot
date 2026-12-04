@@ -13,6 +13,8 @@ import numpy as np
 root = sys.argv[1]
 sys.path.insert(0, root)
 fd = tempfile.mkdtemp(); os.environ["SP_FLAG_DIR"] = fd; open(os.path.join(fd, "smart_curve"), "w").close()
+if os.getenv("SIM_FIRMNESS"):   # Curve Cornering setting 0..4 (Matt's comma: 4 = Firmest); default Normal
+  open(os.path.join(fd, "curve_firmness"), "w").write(os.environ["SIM_FIRMNESS"])
 import importlib.util as _iu
 def _load(name, path):
   sp_ = _iu.spec_from_file_location(name, path); m_ = _iu.module_from_spec(sp_); sp_.loader.exec_module(m_); return m_

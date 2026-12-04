@@ -9,7 +9,7 @@ BEFORE, AFTER = float(os.getenv("BEFORE", "20")), float(os.getenv("AFTER", "5"))
 
 
 def scan(p):
-  marks, rows, st = [], [], dict(src="-", why="-", vt=99.0, rec=0, lim=0.0, road="", lead="", acc=0.0, en=0, yaw=0.0)
+  marks, rows, st = [], [], dict(src="-", why="-", vt=99.0, rec=0, lim=0.0, road="", lead="", acc=0.0, en=0, yaw=0.0, mca=0.0, ws=0)
   for m in LogReader(p, sort_by_time=True):
     w = m.which(); t = m.logMonoTime * 1e-9
     if w == "userBookmark":
@@ -18,7 +18,7 @@ def scan(p):
       try:
         j = json.loads(m.logMessage)
         if isinstance(j.get("msg"), dict) and j["msg"].get("event") == "map_curve":
-          e = j["msg"]; st.update(why=e["why"], rec=int(e["recorded"]), vt=e["v_target"])
+          e = j["msg"]; st.update(why=e["why"], rec=int(e["recorded"]), vt=e["v_target"], mca=e.get("a_cmd", 0.0), ws=int(e.get("with_stock", 0)))
       except Exception:
         pass
     elif w == "longitudinalPlanSP":
@@ -36,7 +36,7 @@ def scan(p):
       cs = m.carState
       rows.append((t, cs.vEgo, cs.aEgo, st["acc"], abs(st["yaw"]) * cs.vEgo, st["en"], st["src"], st["why"], st["vt"],
                    st["rec"], st["lim"], st["lead"], int(cs.gasPressed), int(cs.brakePressed), int(cs.steeringPressed),
-                   cs.cruiseState.speed, st["road"]))
+                   cs.cruiseState.speed, st["road"], st["mca"], st["ws"]))
   return marks, rows
 
 
@@ -49,7 +49,7 @@ def route_flags(route):
   t = np.array([r[0] for r in rows])
   for n, tm in enumerate(marks, 1):
     print(f"\n=== {route} flag {n}  (road: {rows[int(np.argmin(abs(t - tm)))][16] or '?'})")
-    print(f"{'s':>4} {'mph':>4} {'accel':>6} {'cmd':>6} {'alat':>4} {'eng':>3} {'plan source':16s} {'curve ctl':11s} {'tgt':>4} {'rec':>3} {'limit':>5} {'lead':12s} driver")
+    print(f"{'s':>4} {'mph':>4} {'accel':>6} {'cmd':>6} {'alat':>4} {'eng':>3} {'plan source':16s} {'curve ctl':11s} {'tgt':>4} {'mc_a':>5} {'stk':>3} {'rec':>3} {'limit':>5} {'lead':12s} driver")
     last = -99
     for r in rows:
       dt = r[0] - tm
@@ -57,7 +57,7 @@ def route_flags(route):
         last = dt
         drv = "".join(s for s, f in (("GAS ", r[12]), ("BRAKE ", r[13]), ("STEER", r[14])) if f)
         print(f"{dt:4.0f} {r[1] * MPH:4.0f} {r[2]:6.2f} {r[3]:6.2f} {r[4]:4.1f} {r[5]:3d} {r[6][:16]:16s} {r[7][:11]:11s} "
-              f"{min(r[8] * MPH, 99):4.0f} {r[9]:3d} {r[10] * MPH:5.0f} {r[11]:12s} {drv}{'  <== TAP' if abs(dt) < 0.5 else ''}")
+              f"{min(r[8] * MPH, 99):4.0f} {r[17]:5.2f} {r[18]:3d} {r[9]:3d} {r[10] * MPH:5.0f} {r[11]:12s} {drv}{'  <== TAP' if abs(dt) < 0.5 else ''}")
 
 
 if __name__ == "__main__":
