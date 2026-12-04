@@ -32,6 +32,47 @@ FLAG = os.path.join(FLAG_DIR, "smart_curve")      # one toggle: Smart Curve Spee
 
 MPH = 0.44704
 V_MIN, V_MAX = 15 * MPH, 90 * MPH        # operating range (on highways combined with curve_learned: lower wins)
+# cornering force target by speed at the tightest point of the curve: a simple hand-set comfort rule (firmer at low
+# speed, gentler at high speed), scaled by the "Curve Cornering" setting (FLAG_DIR/curve_firmness = 0..4).
+# One table for every road; the curve speed is solved so v^2 * k = A_LAT(v).
+A_LAT_MPH = np.array([15.0, 25.0, 40.0, 55.0, 70.0, 80.0])
+A_LAT_BASE = np.array([2.7, 2.5, 2.3, 2.1, 1.95, 1.85])
+FIRMNESS_FILE = os.path.join(FLAG_DIR, "curve_firmness")
+FIRMNESS_SCALE = (0.80, 0.90, 1.00, 1.10, 1.20)      # Softest, Soft, Normal, Firm, Firmest
+A_LAT = A_LAT_BASE * float(os.getenv("MC_A_SCALE", "1.0"))
+
+
+def read_firmness():
+  """setting index 0..4 (2 = Normal if missing/bad)."""
+  try:
+    with open(FIRMNESS_FILE) as f:
+      i = int(f.read().strip())
+    return i if 0 <= i < len(FIRMNESS_SCALE) else 2
+  except (OSError, ValueError):
+    return 2
+
+
+def set_firmness(i):
+  global A_LAT
+  A_LAT = A_LAT_BASE * FIRMNESS_SCALE[i] * float(os.getenv("MC_A_SCALE", "1.0"))
+
+
+def a_lat_at(v):
+  return np.interp(np.asarray(v) / MPH, A_LAT_MPH, A_LAT)
+
+
+def curve_speed(k, extra=0.0, cap=np.inf):
+  """speed whose own cornering target (capped, +extra) is reached on curvature k (fixed point of v = sqrt(A(v)/k)).
+  cap: MAP_ONLY_CAP where the sharpness is only the map's guess (can be 1.5x off), inf on recorded road."""
+  k = np.maximum(np.asarray(k, dtype=float), 1e-5)
+  v = np.sqrt(2.3 / k)
+  for _ in range(4):
+    v = np.sqrt((np.minimum(a_lat_at(v), cap) + extra) / k)
+  return v
+
+
+CAM_CAP_ALWAYS = os.getenv("MC_CAM_CAP_ALWAYS", "1") == "1"   # camera catches stay cautious even on recorded road
+MAP_ONLY_CAP = float(os.getenv("MC_MAP_ONLY_CAP", "1.9"))   # map-only stretches: never plan firmer than this
 A_MAP = 1.9                               # m/s^2 lateral target for planned curve speeds
 A_CAM = 2.1                               # m/s^2 limit applied to what the camera measures close in
 A_NOW = 2.3                               # m/s^2 hard limit on the curvature being driven right now
@@ -52,7 +93,7 @@ ANTICIPATE_K = [1.0, 1.1, 1.25]
 CAM_PERSIST = 3                           # frames: ignore one-frame blips
 # bend memory (your own recorded drives): where the road ahead was driven before, its real sharpness replaces the
 # map's guess; the range shrinks to a small margin for GPS/lane differences
-MEM_SHARP = 1.10
+MEM_SHARP = float(os.getenv("MC_MEM_SHARP", "1.10"))
 MEM_GENTLE = 1.05
 MEM_WITH_STOCK_MARGIN = 0.5               # recorded road: stock joins only if the camera sees clearly more than recorded
 SOURCE_FILE = os.getenv("SP_ROAD_SOURCE_FILE", "/dev/shm/sp_road_source")   # read by the driving-screen indicator
@@ -77,6 +118,8 @@ class MapCurve:
     self._road = None             # (odo_at_fix, s, k_sharp, k_gentle, path_len, ended_at_junction, snap_dist, mono_t)
     self.with_stock = False
     self.recorded = False
+    self.firmness = read_firmness()
+    set_firmness(self.firmness)
     self.source = "off"
     self._source_written = None
     self._cam_hist: list[float] = []
@@ -99,6 +142,8 @@ class MapCurve:
     ra = self._road_ahead()
     ra.memory.maybe_reload(time.monotonic())
     r = ra.update(lat, lon, bearing)
+    if r is not None and ra.road_class == 6:
+      r = None   # on a ramp: left to the camera (Matt rarely uses cruise on ramps; MADS steering only)
     if r is None:
       return None
     s, k20 = r
@@ -187,12 +232,12 @@ class MapCurve:
     self.recorded = False
     self._frame += 1
     # lateral limits: back roads use the fixed ones; on highways the caller passes curve_learned's learned limit
-    a_map = A_MAP if a_lat_limit is None else a_lat_limit
-    a_cam = A_CAM if a_lat_limit is None else a_lat_limit + 0.2
-    a_now = A_NOW if a_lat_limit is None else a_lat_limit + 0.4
+    # (a_lat_limit is accepted for compatibility; the speed-dependent A_LAT table is used on every road)
     now = time.monotonic() if now is None else now
     if self._frame % 20 == 1:
       self.enabled = os.path.exists(FLAG)
+      self.firmness = read_firmness()
+      set_firmness(self.firmness)
     self._odo += v_ego * DT
 
     with self._lock:
@@ -228,24 +273,26 @@ class MapCurve:
     self.map_ok = True
 
     # per-point allowed speed from the range
-    v_sharp = np.sqrt(a_map / np.maximum(k_sharp, 1e-5))
-    v_gentle = np.sqrt(a_map / np.maximum(k_gentle, 1e-5))
+    cap_pts = np.where(mem, np.inf, MAP_ONLY_CAP)                 # full table only where the bend is measured
+    cap_now = np.inf if (self.recorded and not CAM_CAP_ALWAYS) else MAP_ONLY_CAP
+    v_sharp = curve_speed(k_sharp, 0.0, cap_pts)
+    v_gentle = curve_speed(k_gentle, 0.0, cap_pts)
     v_allow = np.minimum(0.5 * (v_sharp + v_gentle), v_sharp + DV_FIX)
     near = d < v_ego * NEAR_T
     if near.any():
       k_cam_at = np.interp(d[near], cam_d, cam_k) if len(cam_d) else np.zeros(near.sum())
-      v_cam = np.sqrt(a_map / np.maximum(k_cam_at, 1e-5))
+      v_cam = curve_speed(k_cam_at, 0.0, cap_pts[near])
       v_allow[near] = np.minimum(v_gentle[near], v_cam)      # camera decides within (or below) the range
     # camera's own near-range points (curves the map may lack) and the curvature being driven now
     cn = cam_t <= NEAR_T
-    v_cam_pts = np.sqrt(a_cam / np.maximum(cam_k[cn], 1e-5)) if cn.any() else np.array([V_CRUISE_UNSET])
-    v_now = math.sqrt(a_now / max(k_now, 1e-5))
+    v_cam_pts = curve_speed(cam_k[cn], A_CAM - A_MAP, cap_now) if cn.any() else np.array([V_CRUISE_UNSET])
+    v_now = float(curve_speed(k_now, A_NOW - A_MAP, cap_now))
     # camera mid range as a safety net for a map that draws a bend too gently: required decel, blip-filtered
     cm = (cam_t > NEAR_T) & (cam_t <= MID_T)
     a_cam_mid = 0.0
     if cm.any():
       k_mid = cam_k[cm] * np.interp(cam_t[cm], ANTICIPATE_T, ANTICIPATE_K)
-      v_mid = np.sqrt(a_cam / np.maximum(k_mid, 1e-5))
+      v_mid = curve_speed(k_mid, A_CAM - A_MAP, cap_now)
       dm = np.maximum(cam_d[cm] - v_ego * REACT_T, max(v_ego, 1.0))
       a_cam_mid = float(np.min((v_mid ** 2 - v_ego ** 2) / (2.0 * dm)))
     self._cam_hist.append(a_cam_mid)

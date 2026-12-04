@@ -215,6 +215,13 @@ class RoadAhead:
         cost = np.where(ok, cost, np.inf)
         if self._last_line == (li, direction):
           cost = cost - 6.0          # stick with the road already being followed
+        elif self.road_class in HIGHWAY:
+          # on a highway: its next pieces count as the same road; a ramp beside it only wins when the car is
+          # clearly on the ramp (well away from the highway line), not from GPS wobble at the split
+          if self._cls[li] in HIGHWAY:
+            cost = cost - 6.0
+          elif self._cls[li] == LINK:
+            cost = cost + 10.0
         si = int(np.argmin(cost))
         if best is None or cost[si] < best[0]:
           best = (cost[si], li, direction, si, t[si], dist[si])

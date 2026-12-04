@@ -120,6 +120,11 @@ CATALOG = [
               "recorded drives (learned on the home server), slows early and gently, eases back up after, and on "
               "highways only slows when a curve needs more than this car's learned steering limit. Shows RECORDED ROAD "
               "/ MAP / CAMERA under the MAX box. Off = stock camera curve control."),
+    dict(kind="flagenum", key="curve_firmness", title="Curve Cornering", onroad=True, requires="smart_curve", default=2,
+         buttons=["Softest", "Soft", "Normal", "Firm", "Firmest"],
+         desc="How hard Smart Curve Speed lets the car corner, i.e. how much it slows for curves. Normal = about 2.5 m/s^2 "
+              "at 25 mph easing to 1.95 at 70 mph; each step is 10% gentler or firmer. On roads only the map knows, "
+              "it never plans firmer than Normal's 1.9 cap; the camera safety catches always stay on."),
     dict(kind="bool", key="SmartCruiseControlMap", title="Smart Cruise Control – Map",
          desc="Slow down for curves ahead using offline OpenStreetMap data (downloaded in OSM panel)."),
     dict(kind="bool", key="CustomAccIncrementsEnabled", title="Custom ACC Speed Increments",
@@ -292,7 +297,7 @@ class SectionLayout(Widget):
     return rows
 
   def _key_ok(self, e) -> bool:
-    if e["kind"] == "flag":
+    if e["kind"] in ("flag", "flagenum"):
       return os.path.isdir(FLAG_DIR)
     try:
       self._params.check_key(e["key"])
@@ -335,6 +340,11 @@ class SectionLayout(Widget):
       inv = e.get("invert", False)  # invert: file present = feature OFF (default on)
       row = toggle_item_sp(e["title"], e.get("desc"), initial_state=os.path.exists(path) != inv, enabled=en,
                            callback=lambda state, p=path, inv=inv: self._set_flag(p, state != inv))
+    elif k == "flagenum":   # choice saved as a number in a small file in FLAG_DIR (no Params key needed)
+      row = multiple_button_item_sp(e["title"], e.get("desc", ""), e["buttons"], selected_index=self._flagenum_get(e),
+                                    button_width=max(220, min(300, 1500 // len(e["buttons"]))),
+                                    callback=lambda i, e=e: self._flagenum_set(e, i))
+      row.action_item.set_enabled(en)
     elif k == "enum":
       row = multiple_button_item_sp(e["title"], e.get("desc", ""), e["buttons"], param=e["key"],
                                     button_width=max(220, min(300, 1500 // len(e["buttons"]))))
@@ -361,6 +371,25 @@ class SectionLayout(Widget):
       self._params.put_bool(e["key"], state)
 
   @staticmethod
+  def _flagenum_get(e) -> int:
+    try:
+      with open(os.path.join(FLAG_DIR, e["key"])) as f:
+        i = int(f.read().strip())
+      return i if 0 <= i < len(e["buttons"]) else e.get("default", 0)
+    except (OSError, ValueError):
+      return e.get("default", 0)
+
+  @staticmethod
+  def _flagenum_set(e, i):
+    try:
+      p = os.path.join(FLAG_DIR, e["key"])
+      with open(p + ".tmp", "w") as f:
+        f.write(str(int(i)))
+      os.replace(p + ".tmp", p)
+    except OSError:
+      pass
+
+  @staticmethod
   def _set_flag(path, state):
     try:
       if state:
@@ -379,6 +408,8 @@ class SectionLayout(Widget):
           a.set_state(self._params.get_bool(e["key"]))
         elif k == "flag":
           a.set_state(os.path.exists(os.path.join(FLAG_DIR, e["key"])) != e.get("invert", False))
+        elif k == "flagenum":
+          a.selected_button = self._flagenum_get(e)
         elif k == "enum":
           a.selected_button = int(self._params.get(e["key"], return_default=True) or 0)
         elif k == "map":
