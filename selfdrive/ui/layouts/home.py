@@ -225,14 +225,7 @@ class HomeLayout(Widget):
       self.right_column_rect.x, self.right_column_rect.y, self.right_column_rect.width, exp_height
     )
     self._exp_mode_button.render(exp_rect)
-
-    setup_rect = rl.Rectangle(
-      self.right_column_rect.x,
-      self.right_column_rect.y + exp_height + SPACING,
-      self.right_column_rect.width,
-      self.right_column_rect.height - exp_height - SPACING,
-    )
-    self._setup_widget.render(setup_rect)
+    # LOCAL PATCH (2026-12-04): no "Finish Setup / Pair device" (or Firehose) card - Matt doesn't use comma connect
 
   def _refresh(self):
     self._version_text = self._get_version_text()
