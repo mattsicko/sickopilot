@@ -59,6 +59,11 @@ class HomeLayout(Widget):
       self._search_btn = SearchButton(HEADER_HEIGHT, bg=rl.Color(51, 51, 51, 255))
     except Exception:
       self._search_btn = None
+    try:  # LOCAL PATCH: car battery voltage chip in the header
+      from openpilot.selfdrive.ui.sunnypilot.battery_voltage import BatteryVoltageChip
+      self._battery = BatteryVoltageChip(HEADER_HEIGHT)
+    except Exception:
+      self._battery = None
 
     try:  # LOCAL PATCH: "Where to?" navigation card instead of the comma prime ad
       from openpilot.selfdrive.ui.sunnypilot.nav_search import WhereToCard
@@ -190,6 +195,14 @@ class HomeLayout(Widget):
       self._search_btn.set_position(sx, self.header_rect.y)
       self._search_btn.render()
       version_text_width = min(version_text_width, self.header_rect.x + self.header_rect.width - (sx + HEADER_HEIGHT + SPACING))
+      # LOCAL PATCH: car battery voltage chip right after the search button
+      if self._battery is not None:
+        try:
+          bx = sx + HEADER_HEIGHT + 20
+          bw = self._battery.render(bx, self.header_rect.y)
+          version_text_width = min(version_text_width, self.header_rect.x + self.header_rect.width - (bx + bw + SPACING))
+        except Exception:
+          self._battery = None
 
     # Version text (right aligned)
     if self.update_available or self.alert_count > 0:
