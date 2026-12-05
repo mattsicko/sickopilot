@@ -119,7 +119,10 @@ class LongitudinalPlannerSP:
         self._map_curve_log(v_ego)
         self.map_curve.publish_source()
         try:  # LOCAL PATCH: planned turn speed for the driving screen (shown engaged or not)
-          self.map_curve.publish_turn(self.map_curve.turn_speed(v_ego, cam_t[sel], cam_k[sel], measured_curvature(sm, v_ego)))
+          cam_ks = np.asarray(md.orientationRate.z) / np.maximum(np.asarray(md.velocity.x), 1.0)   # signed, + = right
+          k_now_s = float(sm['livePose'].angularVelocityDevice.z) / max(v_ego, 1.0) if sm.valid['livePose'] else None
+          self.map_curve.publish_turn(self.map_curve.turn_speed(v_ego, cam_t[sel], cam_k[sel], measured_curvature(sm, v_ego),
+                                                                cam_k_signed=cam_ks[sel], k_now_signed=k_now_s))
         except Exception:
           cloudlog.exception("turn speed failed")
       except Exception:

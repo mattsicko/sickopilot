@@ -119,6 +119,8 @@ CAM_PERSIST = 3                           # frames: ignore one-frame blips
 # map's guess; the range shrinks to a small margin for GPS/lane differences
 MEM_SHARP = float(os.getenv("MC_MEM_SHARP", "1.10"))
 MEM_GENTLE = 1.05
+MID_MEM_NOBOOST = os.getenv("MC_MID_MEM_NOBOOST", "1") == "1"   # recorded bend: camera net unboosted, plan limits (2026-12-05)
+MEM_PLAN_SHARP = os.getenv("MC_MEM_PLAN_SHARP", "1") == "1"     # recorded road: plan for the sharp speed (2026-12-05)
 MEM_WITH_STOCK_MARGIN = 0.5               # recorded road: stock joins only if the camera sees clearly more than recorded
 SOURCE_FILE = os.getenv("SP_ROAD_SOURCE_FILE", "/dev/shm/sp_road_source")   # read by the driving-screen indicator
 TURN_FILE = os.getenv("SP_TURN_SPEED_FILE", "/dev/shm/sp_turn_speed")        # planned speed for the turn ahead (m/s)
@@ -175,8 +177,10 @@ class MapCurve:
       return None
     s, k20 = r
     k50 = ra.k_extra.get(50.0, k20)
+    k_dir = np.asarray(k50, dtype=float)   # signed (left +): which way each bend goes, for the TURN chip arrow
     if ra.road_class in (0, 1) and HWY_SMOOTH_M in ra.k_extra:
       # highways are drawn as long straight pieces joined by small kinks: measure bends over a long stretch
+      k_dir = np.asarray(ra.k_extra[HWY_SMOOTH_M], dtype=float)
       kh = np.abs(ra.k_extra[HWY_SMOOTH_M])
       k_sharp = kh * SHARP_MARGIN
       k_gentle = kh / GENTLE_RATIO
@@ -192,7 +196,7 @@ class MapCurve:
         mem_sure = mem & (n_mem >= CAM_MEM_MIN_PASSES)
       k_sharp = np.where(mem, np.nan_to_num(ra.k_mem) * MEM_SHARP, k_sharp)
       k_gentle = np.where(mem, np.nan_to_num(ra.k_mem) / MEM_GENTLE, k_gentle)
-    return (odo_fix, s, k_sharp, k_gentle, float(s[-1]), ra.ended_at_junction, ra.snap_dist, t_fix, mem, mem_sure)
+    return (odo_fix, s, k_sharp, k_gentle, float(s[-1]), ra.ended_at_junction, ra.snap_dist, t_fix, mem, mem_sure, k_dir)
 
   def _worker(self):
     while True:
@@ -254,40 +258,57 @@ class MapCurve:
       except OSError:
         pass
 
-  def turn_speed(self, v_ego, cam_t, cam_k, k_now, now=None):
+  def turn_speed(self, v_ego, cam_t, cam_k, k_now, now=None, cam_k_signed=None, k_now_signed=None):
     """LOCAL PATCH (2026-12-04): slowest speed the model plans for the turn(s) within TURN_LOOK_T s ahead (m/s), engaged or
     not, for the driving screen. Same per-point math as update(): recorded/map line + camera close in + the curve being
     driven now; camera only when there is no road match. None if the controller is off or too slow to matter."""
     now = time.monotonic() if now is None else now
+    self.turn_dir = 0
     if not self.enabled or v_ego < V_MIN:
       return None
     cam_t = np.asarray(cam_t, dtype=float); cam_k = np.asarray(cam_k, dtype=float)
     cam_d = cam_t * v_ego
+    # direction of each candidate: +1 left, -1 right, 0 unknown. LOCAL PATCH (2026-12-05): the TURN chip arrow points
+    # the way of the limiting bend. Camera yaw / measured yaw are + = RIGHT (checked against GPS heading on drive bb);
+    # map curvature (road_ahead) is + = left.
+    cks = None if cam_k_signed is None else np.asarray(cam_k_signed, dtype=float)
+
+    def cam_dir(i):
+      return 0 if cks is None or len(cks) != len(cam_k) else -int(np.sign(cks[i]))
     cap_now = np.inf if (getattr(self, "recorded_sure", False) and not CAM_CAP_ALWAYS) else MAP_ONLY_CAP
-    v = [float(curve_speed(k_now, A_NOW - A_MAP, cap_now))]
+    v = [(float(curve_speed(k_now, A_NOW - A_MAP, cap_now)), 0 if k_now_signed is None else -int(np.sign(k_now_signed)))]
     if len(cam_k):
       cn = cam_t <= NEAR_T
       if cn.any():
-        v.append(float(np.min(curve_speed(cam_k[cn], A_CAM - A_MAP, cap_now))))
+        vc = curve_speed(cam_k[cn], A_CAM - A_MAP, cap_now)
+        v.append((float(np.min(vc)), cam_dir(int(np.flatnonzero(cn)[np.argmin(vc)]))))
     with self._lock:
       road = self._road
     if road is not None and now - road[7] <= FIX_MAX_AGE and road[6] <= SNAP_OK_M:
       odo_fix, s, k_sharp, k_gentle = road[:4]
       mem = road[8] if len(road) > 8 else np.zeros(len(s), dtype=bool)
+      k_dir = road[10] if len(road) > 10 else np.zeros(len(s))
       d = s - (self._odo - odo_fix)
       sel = (d > -5.0) & (d <= max(v_ego * TURN_LOOK_T, TURN_LOOK_MIN))
       if sel.sum() >= 2:
-        d, k_sharp, k_gentle, mem = np.maximum(d[sel], 0.0), k_sharp[sel], k_gentle[sel], mem[sel]
+        d, k_sharp, k_gentle, mem, k_dir = np.maximum(d[sel], 0.0), k_sharp[sel], k_gentle[sel], mem[sel], k_dir[sel]
         cap_pts = np.where(mem, np.inf, MAP_ONLY_CAP)
         v_sharp, v_gentle = curve_speed(k_sharp, 0.0, cap_pts), curve_speed(k_gentle, 0.0, cap_pts)
         v_allow = np.minimum(0.5 * (v_sharp + v_gentle), v_sharp + DV_FIX)
         near = d < v_ego * NEAR_T
         if near.any() and len(cam_d):
           v_allow[near] = np.minimum(v_gentle[near], curve_speed(np.interp(d[near], cam_d, cam_k), 0.0, cap_pts[near]))
-        v.append(float(np.min(v_allow)))
+        i = int(np.argmin(v_allow))
+        dr = int(np.sign(k_dir[i])) if abs(k_dir[i]) > 1 / 2000 else 0
+        if dr == 0 and len(cam_d) and cks is not None and len(cks) == len(cam_d):   # map ~straight there: ask the camera
+          dr = -int(np.sign(np.interp(d[i], cam_d, cks)))
+        v.append((float(v_allow[i]), dr))
     elif len(cam_k):   # no road match: what the camera sees out to TURN_LOOK_T
-      v.append(float(np.min(curve_speed(cam_k, A_CAM - A_MAP, MAP_ONLY_CAP))))
-    return min(v)
+      vc = curve_speed(cam_k, A_CAM - A_MAP, MAP_ONLY_CAP)
+      v.append((float(np.min(vc)), cam_dir(int(np.argmin(vc)))))
+    best = min(v, key=lambda x: x[0])
+    self.turn_dir = best[1]
+    return best[0]
 
   def publish_turn(self, v_turn):
     """writes the turn speed (m/s, or empty) for the driving screen, at most 4x a second."""
@@ -297,7 +318,8 @@ class MapCurve:
     self._turn_t = t
     try:
       with open(TURN_FILE + ".tmp", "w") as f:
-        f.write("" if v_turn is None else f"{v_turn:.2f}")
+        d = {1: " L", -1: " R"}.get(getattr(self, "turn_dir", 0), "")
+        f.write("" if v_turn is None else f"{v_turn:.2f}{d}")
       os.replace(TURN_FILE + ".tmp", TURN_FILE)
     except OSError:
       pass
@@ -379,6 +401,11 @@ class MapCurve:
     v_sharp = curve_speed(k_sharp, 0.0, cap_pts)
     v_gentle = curve_speed(k_gentle, 0.0, cap_pts)
     v_allow = np.minimum(0.5 * (v_sharp + v_gentle), v_sharp + DV_FIX)
+    # LOCAL PATCH (2026-12-05, drive bb flag 1, Rt 66 / Averill Park Rd R128): on recorded road the bend is measured;
+    # plan the approach for its sharp speed (what the camera check asks for 1.5-4 s out) instead of the sharp/gentle
+    # average + DV_FIX, which left a few mph for a late, firmer step at turn-in.
+    if MEM_PLAN_SHARP:
+      v_allow = np.where(mem, v_sharp, v_allow)
     near = d < v_ego * NEAR_T
     if near.any():
       k_cam_at = np.interp(d[near], cam_d, cam_k_b) if len(cam_d) else np.zeros(near.sum())
@@ -393,7 +420,18 @@ class MapCurve:
     a_cam_mid = 0.0
     if cm.any():
       k_mid = np.where(cam_trust[cm], cam_k_b[cm], cam_k[cm] * np.interp(cam_t[cm], ANTICIPATE_T, ANTICIPATE_K))
+      # LOCAL PATCH (2026-12-05, drive bb flag 1: -1.73 brake tap at turn-in, 35 mph where 38 fits): where the bend ahead
+      # is recorded (any number of drives) the safety net uses the sharper of the memory and the raw camera (no far-
+      # reading boost, which is for map-only bends drawn too gently), judged with the same cornering limits the plan
+      # uses there - the cautious 2.1 cap made net and plan disagree by ~2 mph on every 1-2-drive bend.
+      mem_mid = np.zeros(int(cm.sum()), dtype=bool)
+      if MID_MEM_NOBOOST and mem.any():
+        mem_mid = (cam_d[cm] <= d[-1]) & (np.interp(cam_d[cm], d, mem.astype(float)) >= 0.99)
+        k_mem_mid = np.interp(cam_d[cm], d, k_sharp)
+        k_mid = np.where(mem_mid & ~cam_trust[cm], np.maximum(cam_k[cm], k_mem_mid), k_mid)
       v_mid = cam_speed(cm, k_mid)
+      if mem_mid.any():
+        v_mid = np.where(mem_mid, curve_speed(k_mid, 0.0, np.inf), v_mid)
       dm = np.maximum(cam_d[cm] - v_ego * REACT_T, max(v_ego, 1.0))
       a_cam_mid = float(np.min((v_mid ** 2 - v_ego ** 2) / (2.0 * dm)))
     self._cam_hist.append(a_cam_mid)

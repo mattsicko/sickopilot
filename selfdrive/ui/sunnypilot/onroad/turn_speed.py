@@ -4,6 +4,7 @@ in the next ~8 s (map_curve.turn_speed, written to /dev/shm/sp_turn_speed by the
 
 Shown only when there is a turn worth knowing about: below 75 mph and no more than 10 mph above the current speed.
 Amber when it is slower than you are going now (the car will slow / you should), white otherwise.
+The arrow points the way the limiting bend turns (file "<m/s> L|R", 2026-12-05; plain "<m/s>" = right as before).
 Drawn between the RECORDED ROAD / MAP / CAMERA pill and the battery chip (hud_renderer stacks them).
 """
 import math
@@ -30,6 +31,7 @@ class TurnSpeedChip:
     self.font = gui_app.font(FontWeight.SEMI_BOLD)
     self.small = gui_app.font(FontWeight.NORMAL)
     self._raw = None
+    self._dir = "R"        # arrow direction of the turn ahead ("L"/"R")
     self._shown = None     # smoothed mph being displayed
     self._t_read = 0.0
     self._t_seen = -1e9
@@ -41,8 +43,10 @@ class TurnSpeedChip:
       self._t_read = now
       try:
         with open(TURN_FILE) as f:
-          txt = f.read().strip()
-        self._raw = float(txt) / MPH if txt else None
+          parts = f.read().split()
+        self._raw = float(parts[0]) / MPH if parts else None
+        if len(parts) > 1 and parts[1] in ("L", "R"):   # which way the turn goes (2026-12-05); keep the last while shown
+          self._dir = parts[1]
       except (OSError, ValueError):
         self._raw = None
     v_mph = v_ego / MPH
@@ -61,7 +65,12 @@ class TurnSpeedChip:
     return self._shown is not None
 
   def _icon(self, cx, cy, col):
-    # road-sign style curve arrow: stem up, bending right, arrow head pointing right
+    # road-sign style curve arrow: stem up, bending toward the turn, arrow head pointing that way
+    if self._dir == "L":
+      rl.draw_rectangle_rec(rl.Rectangle(cx + 7, cy - 2, 6, 18), col)
+      rl.draw_ring(rl.Vector2(cx - 3, cy - 2), 10, 16, 270, 360, 12, col)
+      rl.draw_triangle(rl.Vector2(cx - 3, cy - 21), rl.Vector2(cx - 15, cy - 12), rl.Vector2(cx - 3, cy - 3), col)
+      return
     rl.draw_rectangle_rec(rl.Rectangle(cx - 13, cy - 2, 6, 18), col)
     rl.draw_ring(rl.Vector2(cx + 3, cy - 2), 10, 16, 180, 270, 12, col)
     rl.draw_triangle(rl.Vector2(cx + 3, cy - 21), rl.Vector2(cx + 3, cy - 3), rl.Vector2(cx + 15, cy - 12), col)
