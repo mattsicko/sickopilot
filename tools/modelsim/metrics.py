@@ -127,8 +127,10 @@ def lane_metrics(clip, files, tr, sign):
   curving = np.abs(yaw_t * v_t) >= 1.0
   out = {}
 
+  real_lane = np.isfinite(width[20]) & (width[20] >= 2.3) & (width[20] <= 4.5)   # not ramps / merges / turn areas
+
   def stats(dev_cm, name):
-    m = w & np.isfinite(dev_cm) & (v_t > 5)
+    m = w & np.isfinite(dev_cm) & (v_t > 5) & real_lane
     if m.sum() < 10:
       return
     o = dict(lane_dev=float(np.mean(np.abs(dev_cm[m]))), lane_dev_p95=float(np.percentile(np.abs(dev_cm[m]), 95)),
@@ -179,6 +181,7 @@ def main():
       nm = f[len(f"{OUT}/{cid}_"):-4]
       if nm != "TRUTH":
         files[f"{c.get('logged_model', '?')}*" if nm == "LOGGED" else nm] = f
+    files = {("unknown model (older drive)*" if k == "?*" else k): v for k, v in files.items()}
     lm = lane_metrics(c, files, tr, sign)
     for nm, o in lm.items():
       if nm == "CAR (as driven)":
@@ -189,6 +192,8 @@ def main():
         continue
       if name == "LOGGED":
         name = f"{c.get('logged_model', '?')}*"   # * = the model that was actually driving (its own logged output)
+        if name == "?*":
+          name = "unknown model (older drive)*"
       r = score(c, name, dict(np.load(f)), tr, sign, csign)
       if r:
         r.update(lm.get(name, {}))

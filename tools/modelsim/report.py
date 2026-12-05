@@ -76,7 +76,7 @@ def main():
               "|---|---|" + "---|" * len(mets)]
     for i, m in enumerate(order):
       cells = [(MET[k][2].format(agg[m][k]) if agg[m][k] is not None else "-") for k in mets]
-      lines.append(f"| {i + 1} | {NAMES.get(m.rstrip('*'), m)}{'*' if m.endswith('*') else ''} | " + " | ".join(cells) + " |")
+      lines.append(f"| {i + 1} | {NAMES.get(m.rstrip('*'), m.rstrip('*'))}{'*' if m.endswith('*') else ''} | " + " | ".join(cells) + " |")
       if not m.endswith("*"):
         overall[m].append((avg[m], weight, len(order)))
     lines.append("")
@@ -85,13 +85,13 @@ def main():
     for m, rs in list(models.items()) + [("CAR (as driven)", car.get(kind, []))]:
       vals = {k: [r[k] for r in rs if r.get(k) is not None] for k in LANE}
       if vals["lane_dev"]:
-        lagg[m] = {k: (float(np.mean(v)) if v else None) for k, v in vals.items()}
+        lagg[m] = {k: (float(np.median(v)) if v else None) for k, v in vals.items()}   # median over clips
     if lagg:
       wd = [r.get("lane_width") for rs in models.values() for r in rs if r.get("lane_width")]
       lines += [f"Lane position ({title.lower()}; lane width ~{np.median(wd):.1f} m):" if wd else "Lane position:", "",
                 "| model | " + " | ".join(MET[k][0] for k in LANE) + " |", "|---|" + "---|" * len(LANE)]
       for m in sorted(lagg, key=lambda m: (m == "CAR (as driven)", lagg[m]["lane_dev"])):
-        nm = m if m == "CAR (as driven)" else f"{NAMES.get(m.rstrip('*'), m)}{'*' if m.endswith('*') else ''}"
+        nm = m if m == "CAR (as driven)" else f"{NAMES.get(m.rstrip('*'), m.rstrip('*'))}{'*' if m.endswith('*') else ''}"
         lines.append(f"| {nm} | " + " | ".join(MET[k][2].format(lagg[m][k]) if lagg[m][k] is not None else "-" for k in LANE) + " |")
       lines.append("")
   # overall: weighted mean of per-scenario average ranks

@@ -28,16 +28,23 @@ sys.path.insert(0, "/opt/sp")
 import av   # noqa: E402
 import cv2  # noqa: E402
 import onnxruntime as ort  # noqa: E402
-import onnx  # noqa: E402
 import pickle, codecs  # noqa: E402,E401
-from openpilot.tools.lib.logreader import LogReader  # noqa: E402
-from openpilot.common.transformations.camera import DEVICE_CAMERAS  # noqa: E402
-from openpilot.common.transformations.model import get_warp_matrix  # noqa: E402
-from openpilot.sunnypilot.modeld_v2.parse_model_outputs_split import Parser  # noqa: E402
-from openpilot.sunnypilot.modeld_v2.constants import ModelConstants, Plan  # noqa: E402
-from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, get_curvature_from_plan, smooth_value  # noqa: E402
+try:   # simlab: the openpilot tree (logs, calibration, the comma's own parser)
+  from openpilot.tools.lib.logreader import LogReader  # noqa: E402
+  from openpilot.common.transformations.camera import DEVICE_CAMERAS  # noqa: E402
+  from openpilot.common.transformations.model import get_warp_matrix  # noqa: E402
+  from openpilot.sunnypilot.modeld_v2.parse_model_outputs_split import Parser  # noqa: E402
+  from openpilot.sunnypilot.modeld_v2.constants import ModelConstants, Plan, Meta  # noqa: E402
+  from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, get_curvature_from_plan, smooth_value  # noqa: E402
+  HAVE_OP = True
+except ImportError:   # GPU box: model inference only, with vendored copies of the same parser/constants/helpers
+  sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor"))
+  from parse_model_outputs_split import Parser  # noqa: E402
+  from constants import ModelConstants, Plan, Meta  # noqa: E402
+  from drive_helpers import get_accel_from_plan, get_curvature_from_plan, smooth_value  # noqa: E402
+  HAVE_OP = False
 
-ROOT = "/data/modelsim"
+ROOT = os.getenv("MODELSIM_ROOT", "/data/modelsim")
 MW, MH = 512, 256
 DT = 0.05
 T_IDXS = np.array(ModelConstants.T_IDXS)
@@ -142,21 +149,28 @@ def read_log(path):
 
 
 # ---------------------------------------------------------------- model
-def slices(path):
-  meta = {p.key: p.value for p in onnx.load(path, load_external_data=False).metadata_props}
+def slices(sess):
+  meta = sess.get_modelmeta().custom_metadata_map
   return pickle.loads(codecs.decode(meta["output_slices"].encode(), "base64"))
 
 
 class Model:
-  def __init__(self, short, threads=4):
+  def __init__(self, short, threads=4, providers=None):
     d = f"{ROOT}/models/{short}"
+    providers = providers or ["CPUExecutionProvider"]
+    if any((p[0] if isinstance(p, tuple) else p) == "CUDAExecutionProvider" for p in providers) and hasattr(ort, "preload_dlls"):
+      ort.preload_dlls()   # pip-installed CUDA/cuDNN live in site-packages/nvidia/*/lib, not on the loader path
     self.short = short
     self.bundle = json.load(open(f"{d}/bundle.json"))
     so = ort.SessionOptions(); so.intra_op_num_threads = threads; so.inter_op_num_threads = 1
     so.add_session_config_entry("session.intra_op.allow_spinning", "0")   # many sessions per process: no busy-waiting
-    self.vis = ort.InferenceSession(f"{d}/driving_vision.onnx", so, providers=["CPUExecutionProvider"])
-    self.pol = ort.InferenceSession(f"{d}/driving_policy.onnx", so, providers=["CPUExecutionProvider"])
-    self.vis_slices, self.pol_slices = slices(f"{d}/driving_vision.onnx"), slices(f"{d}/driving_policy.onnx")
+    self.vis = ort.InferenceSession(f"{d}/driving_vision.onnx", so, providers=providers)
+    self.pol = ort.InferenceSession(f"{d}/driving_policy.onnx", so, providers=providers)
+    self.vis_slices, self.pol_slices = slices(self.vis), slices(self.pol)
+    # identical vision networks (many community models only retrain the policy): run once per frame, share the output
+    import hashlib
+    with open(f"{d}/driving_vision.onnx", "rb") as f:
+      self.vis_key = hashlib.sha256(f.read()).hexdigest()
     self.parser = Parser()
     self.shapes = {i.name: i.shape for i in self.pol.get_inputs()}
     self.gen = int(self.bundle.get("generation", 12))
@@ -177,7 +191,7 @@ class Model:
     self.prev_desire = np.zeros(self.shapes[self.desire_key][2], dtype=np.float32)
     self.prev_curv = 0.0; self.prev_accel = 0.0
 
-  def step(self, img, big_img, desire_vec, rhd, v_ego, lat_delay):
+  def step(self, img, big_img, desire_vec, rhd, v_ego, lat_delay, vis_cache=None):
     dk = self.desire_key
     new = np.where(desire_vec - self.prev_desire > .99, desire_vec, 0); new[0] = 0
     self.prev_desire[:] = desire_vec
@@ -190,7 +204,12 @@ class Model:
       self.inputs["lateral_control_params"][:] = [v_ego, lat_delay + self.lat_smooth]
     # policy first (features up to t-1), then vision - as the comma's split runner
     pol_raw = self.pol.run(None, {k: v.astype(np.float16) for k, v in self.inputs.items()})[0].flatten()
-    vis_raw = self.vis.run(None, {"img": img[None], "big_img": big_img[None]})[0].flatten()
+    if vis_cache is not None and self.vis_key in vis_cache:
+      vis_raw = vis_cache[self.vis_key].copy()   # the parser works in place on some outputs
+    else:
+      vis_raw = self.vis.run(None, {"img": img[None], "big_img": big_img[None]})[0].flatten()
+      if vis_cache is not None:
+        vis_cache[self.vis_key] = vis_raw.copy()
     out = {**self.parser.parse_policy_outputs({k: pol_raw[np.newaxis, v] for k, v in self.pol_slices.items()}),
            **self.parser.parse_vision_outputs({k: vis_raw[np.newaxis, v] for k, v in self.vis_slices.items()})}
     fb = self.tbuf["features_buffer"]; fb[0, :-1] = fb[0, 1:]; fb[0, -1] = out["hidden_state"][0, :]
@@ -250,7 +269,6 @@ def record(out, curv, accel, stop, plan, t, fid, v, a):
            brake3=0.0, brake4=0.0, brake5=0.0, gas_press=0.0, brake_press=0.0, steer_press=0.0, engaged=float(meta[0]))
   r.update(lanes)
   try:   # meta layout (sunnypilot constants): engaged, then disengage probs per horizon, then brake probs
-    from openpilot.sunnypilot.modeld_v2.constants import Meta
     r.update(gas_press=float(meta[Meta.GAS_DISENGAGE][0]), brake_press=float(meta[Meta.BRAKE_DISENGAGE][0]),
              steer_press=float(meta[Meta.STEER_OVERRIDE][0]), brake3=float(meta[Meta.HARD_BRAKE_3][0]),
              brake4=float(meta[Meta.HARD_BRAKE_4][0]), brake5=float(meta[Meta.HARD_BRAKE_5][0]))
@@ -263,24 +281,18 @@ def record(out, curv, accel, stop, plan, t, fid, v, a):
 TRUTH = ["t", "v", "a", "yaw", "steer", "gas", "brake", "lat_active", "long_active", "lead", "d_rel", "v_rel", "a_lead"]
 
 
-def run(models, route, s0, s1, out_dir, t0=None, t1=None, tag=None):
-  for m in models:
-    m.reset()
-  truth = []
-  segs = [s for s in range(s0, s1 + 1) if os.path.exists(f"{ROOT}/video/{route}--{s}/fcamera.hevc")]
-  if not segs:
-    raise SystemExit(f"no video for {route} {s0}-{s1} in {ROOT}/video")
-  rows = {m.short: [] for m in models}
-  logged = []
-  ring = {"img": [], "big_img": []}
-  for s in segs:
-    tseg = time.time()
+JOB_COLS = ["seg", "i", "j", "fid", "tsof", "v", "a", "lat_delay", "long_delay", "rhd"]
+
+
+def plan_clip(route, s0, s1, t0=None, t1=None):
+  """stage 1 (simlab, needs the logs): every frame to feed - road/wide frame index, calibration warps, speed, delays -
+  plus the ground truth and the logged model's outputs for the same frames"""
+  rows, warps, truth, logged = [], [], [], []
+  for s in range(s0, s1 + 1):
     lg = read_log(f"/data/logs/{route}--{s}/rlog.zst")
     dc = DEVICE_CAMERAS[(lg["device"] or "tici", lg["sensor"] or "ar0231")]
     long_delay = lg["long_delay"] if lg["long_delay"] is not None else 0.15
     lat_delay = float(np.median(lg["lat_delay"])) if lg["lat_delay"] else 0.4
-    fc = Stream(f"{ROOT}/video/{route}--{s}/fcamera.hevc")
-    ec = Stream(f"{ROOT}/video/{route}--{s}/ecamera.hevc")
     n_frames = max(lg["road"]) + 1 if lg["road"] else 0
     wide_by_fid = {fid: i for i, (fid, _) in lg["wide"].items()}
     cal_t = np.array([c[0] for c in lg["calib"]]) if lg["calib"] else np.zeros(1)
@@ -294,15 +306,51 @@ def run(models, route, s0, s1, out_dir, t0=None, t1=None, tag=None):
       j = wide_by_fid.get(fid)
       if j is None:
         continue
-      pr, pw = fc.get(i), ec.get(j)
+      k = int(np.searchsorted(cal_t, tsof)) - 1 if lg["calib"] else -1   # calibration in force at this frame
+      rpy = np.array(lg["calib"][max(k, 0)][1] if lg["calib"] else [0, 0, 0], dtype=np.float32)
+      warps.append((get_warp_matrix(rpy, dc.fcam.intrinsics, False), get_warp_matrix(rpy, dc.ecam.intrinsics, True)))
+      ci = min(int(np.searchsorted(cs[:, 0], tsof)), len(cs) - 1)
+      rows.append((s, i, j, fid, tsof, float(cs[ci, 1]), float(cs[ci, 2]), lat_delay, long_delay, float(lg["rhd"])))
+      lm = lg["model"].get(fid)
+      if lm is not None:
+        logged.append(dict(t=tsof, frame_id=fid, curv=lm["curv"], accel=lm["accel"], lead_p=lm["lead_prob"], lead_x=lm["lead_x"],
+                           lane_p1=lm["lane_probs"][1] if len(lm["lane_probs"]) > 2 else 0, lane_p2=lm["lane_probs"][2] if len(lm["lane_probs"]) > 2 else 0,
+                           path_y10=lm["path_y"][0], path_y20=lm["path_y"][1], path_y40=lm["path_y"][2], plan_v2=lm["plan_v"][1],
+                           **{k: lm["lanes"].get(k, np.nan) for k in LANE_FIELDS}))
+    truth += [x for x in lg["truth"] if (t0 is None or x[0] >= t0 - 1) and (t1 is None or x[0] <= t1 + 5)]
+  job = {k: np.array([r[n] for r in rows]) for n, k in enumerate(JOB_COLS)}
+  job["Mr"] = np.array([w[0] for w in warps], dtype=np.float64).reshape(-1, 3, 3)
+  job["Mw"] = np.array([w[1] for w in warps], dtype=np.float64).reshape(-1, 3, 3)
+  return job, truth, logged
+
+
+def save_plan(job, truth, logged, route, out_dir, tag, job_dir=None):
+  os.makedirs(out_dir, exist_ok=True)
+  if truth:
+    np.savez_compressed(f"{out_dir}/{tag}_TRUTH.npz", **{k: np.array([x[i] for x in truth]) for i, k in enumerate(TRUTH)})
+  if logged:
+    np.savez_compressed(f"{out_dir}/{tag}_LOGGED.npz", **{k: np.array([x[k] for x in logged]) for k in logged[0]})
+  if job_dir:
+    os.makedirs(job_dir, exist_ok=True)
+    np.savez_compressed(f"{job_dir}/{tag}.npz", route=np.array(route), **job)
+
+
+def infer(models, job, route, video_root, out_dir, tag):
+  """stage 2 (simlab CPU or the GPU box): decode the video, warp, run every model frame by frame, save one file per model"""
+  for m in models:
+    m.reset()
+  rows = {m.short: [] for m in models}
+  ring = {"img": [], "big_img": []}
+  segs = job["seg"].astype(int)
+  for s in sorted(set(segs.tolist())):
+    tseg = time.time()
+    fc = Stream(f"{video_root}/{route}--{s}/fcamera.hevc")
+    ec = Stream(f"{video_root}/{route}--{s}/ecamera.hevc")
+    for n in np.flatnonzero(segs == s):
+      pr, pw = fc.get(int(job["i"][n])), ec.get(int(job["j"][n]))
       if pr is None or pw is None:
         continue
-      # calibration in force at this frame (log time ~ frame time)
-      k = int(np.searchsorted(cal_t, tsof)) - 1 if lg["calib"] else -1
-      rpy = np.array(lg["calib"][max(k, 0)][1] if lg["calib"] else [0, 0, 0], dtype=np.float32)
-      Mr = get_warp_matrix(rpy, dc.fcam.intrinsics, False)
-      Mw = get_warp_matrix(rpy, dc.ecam.intrinsics, True)
-      fr, fw = prep_frame(*pr, Mr), prep_frame(*pw, Mw)
+      fr, fw = prep_frame(*pr, job["Mr"][n]), prep_frame(*pw, job["Mw"][n])
       for name, f in (("img", fr), ("big_img", fw)):
         ring[name].append(f)
         if len(ring[name]) > 5:
@@ -311,31 +359,28 @@ def run(models, route, s0, s1, out_dir, t0=None, t1=None, tag=None):
         continue
       img = np.concatenate([ring["img"][0], ring["img"][-1]])
       big = np.concatenate([ring["big_img"][0], ring["big_img"][-1]])
-      ci = min(int(np.searchsorted(cs[:, 0], tsof)), len(cs) - 1)
-      v, a = float(cs[ci, 1]), float(cs[ci, 2])
+      v, a = float(job["v"][n]), float(job["a"][n])
+      lat_delay, long_delay = float(job["lat_delay"][n]), float(job["long_delay"][n])
       desire = np.zeros(8, dtype=np.float32)    # no lane change / turn requests during replay
+      vis_cache = {}
       for m in models:
-        out = m.step(img, big, desire, lg["rhd"], v, lat_delay)
+        out = m.step(img, big, desire, bool(job["rhd"][n]), v, lat_delay, vis_cache)
         curv, accel, stop, plan = m.action(out, v, lat_delay, long_delay)
-        rows[m.short].append(record(out, curv, accel, stop, plan, tsof, fid, v, a))
-      lm = lg["model"].get(fid)
-      if lm is not None:
-        logged.append(dict(t=tsof, frame_id=fid, curv=lm["curv"], accel=lm["accel"], lead_p=lm["lead_prob"], lead_x=lm["lead_x"],
-                           lane_p1=lm["lane_probs"][1] if len(lm["lane_probs"]) > 2 else 0, lane_p2=lm["lane_probs"][2] if len(lm["lane_probs"]) > 2 else 0,
-                           path_y10=lm["path_y"][0], path_y20=lm["path_y"][1], path_y40=lm["path_y"][2], plan_v2=lm["plan_v"][1],
-                           **{k: lm["lanes"].get(k, np.nan) for k in LANE_FIELDS}))
-    truth += [x for x in lg["truth"] if (t0 is None or x[0] >= t0 - 1) and (t1 is None or x[0] <= t1 + 5)]
+        rows[m.short].append(record(out, curv, accel, stop, plan, float(job["tsof"][n]), int(job["fid"][n]), v, a))
     fc.close(); ec.close()
-    print(f"{route} seg {s}: {n_frames} frames, {len(models)} models, {time.time() - tseg:.0f} s", flush=True)
+    print(f"{route} seg {s}: {int((segs == s).sum())} frames, {len(models)} models, {time.time() - tseg:.0f} s", flush=True)
   os.makedirs(out_dir, exist_ok=True)
-  tag = tag or f"{route}_{s0}-{s1}"
-  if truth:
-    np.savez_compressed(f"{out_dir}/{tag}_TRUTH.npz", **{k: np.array([x[i] for x in truth]) for i, k in enumerate(TRUTH)})
   for m in models:
     r = rows[m.short]
     np.savez_compressed(f"{out_dir}/{tag}_{m.short}.npz", **{k: np.array([x[k] for x in r]) for k in FIELDS})
-  if logged:
-    np.savez_compressed(f"{out_dir}/{tag}_LOGGED.npz", **{k: np.array([x[k] for x in logged]) for k in logged[0]})
+
+
+def run(models, route, s0, s1, out_dir, t0=None, t1=None, tag=None):
+  """both stages on simlab"""
+  tag = tag or f"{route}_{s0}-{s1}"
+  job, truth, logged = plan_clip(route, s0, s1, t0, t1)
+  save_plan(job, truth, logged, route, out_dir, tag)
+  infer(models, job, route, f"{ROOT}/video", out_dir, tag)
   return tag
 
 
