@@ -31,6 +31,7 @@ CHECK_S = 60.0
 SETTLE_S = 20.0          # raw files untouched this long = that drive is finished
 KEEP_RAW_DAYS = 30
 MIN_KEEP_FRAC = 0.98     # new memory must keep at least this share of the current cells
+MIN_KEEP_FRAC_NEW_RULES = 0.90   # ...unless the build rules changed (core.BUILD_VERSION; v2 drops junction turns, ~2-3%)
 
 
 def drive_id(path):
@@ -82,7 +83,7 @@ def load_tracks():
       with np.load(p) as z:
         if "lat" not in z.files:
           continue
-        trs.append((drive_id(p), {k: z[k] for k in ("lat", "lon", "hdg", "k", "v", "acc", "ok") if k in z.files}))
+        trs.append((drive_id(p), {k: z[k] for k in ("t", "lat", "lon", "hdg", "k", "v", "acc", "ok") if k in z.files}))
     except Exception:
       cloudlog.exception(f"bendlearnd: bad track {p}")
   return trs
@@ -96,14 +97,17 @@ def rebuild(params):
   cells = core.build(trs)
   n_new = len(cells[0])
   n_old = 0
+  keep = MIN_KEEP_FRAC
   if os.path.exists(MEM_PATH):
     try:
       n_old = len(core.read_cells(MEM_PATH))
+      if core.build_version(MEM_PATH) != core.BUILD_VERSION:
+        keep = MIN_KEEP_FRAC_NEW_RULES
     except Exception:
       cloudlog.exception("bendlearnd: current memory unreadable")
   if params.get_bool("IsOnroad"):
     return False
-  if n_new < n_old * MIN_KEEP_FRAC:
+  if n_new < n_old * keep:
     core.write(cells, MEM_PATH + ".rejected")
     cloudlog.error(f"bendlearnd: new memory has {n_new} cells vs {n_old} now - kept the current one")
     return False
@@ -121,6 +125,21 @@ def rebuild(params):
   return True
 
 
+_rules_tried = False
+
+
+def _old_rules():
+  """memory built with older rules (core.BUILD_VERSION): rebuild once right away, not only after the next drive"""
+  global _rules_tried
+  if _rules_tried:
+    return False
+  _rules_tried = True
+  try:
+    return core.build_version(MEM_PATH) != core.BUILD_VERSION
+  except Exception:
+    return False
+
+
 def main():
   try:
     os.nice(19)
@@ -132,7 +151,7 @@ def main():
     try:
       if not params.get_bool("IsOnroad"):
         new = convert_finished()
-        if new or not os.path.exists(MEM_PATH):
+        if new or not os.path.exists(MEM_PATH) or _old_rules():
           rebuild(params)
     except Exception:
       cloudlog.exception("bendlearnd: error")
