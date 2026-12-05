@@ -4,6 +4,7 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import os
 import time
 
 import cereal.messaging as messaging
@@ -17,6 +18,8 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MA
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType
 
 SpeedLimitSource = custom.LongitudinalPlanSP.SpeedLimit.Source
+SCHOOL_ZONE_MAX_MS = 20.5 * CV.MPH_TO_MS   # LOCAL PATCH: car sign readings <= 20 mph = school zone signs, ignored
+SCHOOL_ZONE_KEEP_FLAG = os.path.join(os.getenv("SP_FLAG_DIR", "/data/panda_fw"), "school_zone_signs")
 
 ALL_SOURCES = tuple(SpeedLimitSource.schema.enumerants.values())
 
@@ -112,7 +115,13 @@ class SpeedLimitResolver:
 
   def _get_from_car_state(self, sm: messaging.SubMaster) -> None:
     self._reset_limit_sources(SpeedLimitSource.car)
-    self.limit_solutions[SpeedLimitSource.car] = sm['carStateSP'].speedLimit
+    car_limit = sm['carStateSP'].speedLimit
+    # LOCAL PATCH (sickopilot, 2026-12-05, Matt): the car's sign camera reads school-zone signs (15/20 mph) as the limit,
+    # but they only apply while the light flashes, which it can't tell. Readings at or below SCHOOL_ZONE_MAX_MS are
+    # ignored (the last real limit stays in force via speed_limit_last). File FLAG_DIR/school_zone_signs = keep them.
+    if 0. < car_limit <= SCHOOL_ZONE_MAX_MS and not os.path.exists(SCHOOL_ZONE_KEEP_FLAG):
+      car_limit = 0.
+    self.limit_solutions[SpeedLimitSource.car] = car_limit
     self.distance_solutions[SpeedLimitSource.car] = 0.
 
   def _get_from_map_data(self, sm: messaging.SubMaster) -> None:

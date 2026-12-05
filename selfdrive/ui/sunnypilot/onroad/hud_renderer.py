@@ -58,7 +58,8 @@ class HudRendererSP(HudRenderer):
     self._flag = _try(FlagButton)
 
   def user_interacting(self) -> bool:   # LOCAL PATCH: a tap on the flag button must not toggle the sidebar
-    return super().user_interacting() or bool(self._flag is not None and self._flag.is_pressed)
+    return super().user_interacting() or bool(self._flag is not None and self._flag.is_pressed) or \
+      bool(self._speed_limit is not None and getattr(self._speed_limit, "is_pressed", False))   # tap on speed limit sign
 
   def _safe(self, name, fn):
     if name in self._broken:
