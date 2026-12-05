@@ -24,6 +24,7 @@ from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_cap
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
+from openpilot.sunnypilot.selfdrive.car.pedal_readings import PedalReadings
 
 REPLAY = "REPLAY" in os.environ
 
@@ -188,6 +189,13 @@ class Car:
     # card is driven by can recv, expected at 100Hz
     self.rk = Ratekeeper(100, print_delay_threshold=None)
 
+    # sickopilot: pedal / actuation readings for the UI gas/brake strip (display only, dropped on any error)
+    try:
+      self.pedal_readings: PedalReadings | None = PedalReadings(self.CP)
+    except Exception:
+      cloudlog.exception("pedal_readings init failed")
+      self.pedal_readings = None
+
     # log fingerprint in sentry
     sunnypilot_interfaces.log_fingerprint(self.CP)
 
@@ -200,6 +208,12 @@ class Car:
     # Update carState from CAN
     CS, CS_SP = self.CI.update(can_list)
     CS_SP = convert_to_capnp(CS_SP)
+    if self.pedal_readings is not None:
+      try:
+        self.pedal_readings.update(can_list, CS_SP)
+      except Exception:
+        cloudlog.exception("pedal_readings failed, disabled for this drive")
+        self.pedal_readings = None
     if self.CP.brand == 'mock':
       CS, CS_SP = self.mock_carstate.update(CS, CS_SP)
 

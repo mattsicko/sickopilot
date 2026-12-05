@@ -433,6 +433,14 @@ struct BackupManagerSP @0xf98d843bfd7004a3 {
 
 struct CarStateSP @0xb86e6369214c01c8 {
   speedLimit @0 :Float32;
+
+  # sickopilot: raw pedal / actuation readings for the driving-screen gas/brake strip (display only,
+  # sunnypilot/selfdrive/car/pedal_readings.py, Toyota non-SecOC)
+  pedalDataValid @1 :Bool;
+  pedalGas @2 :Float32;            # driver gas pedal 0-1 (0 while cruise drives)
+  pedalBrakePressure @3 :Float32;  # driver brake pressure, raw 0-511 (0 while cruise brakes)
+  engineTorque @4 :Float32;        # actual engine torque, Nm (foot or cruise)
+  brakesApplied @5 :Bool;          # brakes applied by the driver or by cruise
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

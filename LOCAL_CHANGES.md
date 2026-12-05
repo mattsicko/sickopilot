@@ -76,3 +76,12 @@ whenever either controller limits. plannerd now subscribes to liveTorqueParamete
 
 ## 17. tici branch check (2026-12-03)
 system/version.py: channel names starting with sickopilot count as tici (otherwise Offroad_TiciSupport blocks onroad on the comma 3).
+
+## 18. Gas/brake strip uses the car's real readings (2026-12-05)
+`sunnypilot/selfdrive/car/pedal_readings.py` (called from `selfdrive/car/card.py`, display only, dropped on any error) reads
+0x2C1 (gas pedal %, actual engine torque; Toyota checksum checked) and 0x226 (driver brake pressure, brakes-applied flag) straight
+from CAN (opendbc untouched) into new `carStateSP` fields (`cereal/custom.capnp`: pedalDataValid, pedalGas, pedalBrakePressure,
+engineTorque, brakesApplied). The strip (`selfdrive/ui/sunnypilot/onroad/rocket_fuel.py`) now fills from the bottom:
+foot = bright (brake pressure / gas %), cruise = dim (brakes-applied flag + measured decel / actual engine torque), coast = blue.
+The brake pressure sensor is pedal-side: it reads 0 when cruise brakes, hence the flag. Falls back to the old request-based
+logic if the readings are missing. Verified on drive b5: decode matches opendbc on 5999 frames; ~4 us per card cycle.
