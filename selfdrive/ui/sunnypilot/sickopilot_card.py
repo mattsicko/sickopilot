@@ -7,7 +7,7 @@ LOCAL PATCH (sickopilot, 2026-12-04): right-hand home-screen card (replaces the 
   Flagged moments  /data/sp_bookmarks.jsonl (flag button on the driving screen): flags of the latest drive;
                    /data/sp_sync/flags_home (written by sdr's commasync): how many of all flags reached home
   Fuel             /data/fuelscan/fuel_state.json (fuel_meter in card, 2026-12-06): tank % at the end of the last
-                   drive (ECU reading at start - fuel burned), gallons, range, last drive's MPG
+                   drive (ECU reading at start - fuel burned), gallons, range, this tank's MPG (since the last fill-up)
   Storage          free space on /data
 Files are re-read every 5 s.
 """
@@ -115,8 +115,8 @@ class SickopilotCard(Widget):
       col = RED if lvl < 12 else (YELLOW if lvl < 25 else rl.WHITE)
       val = f"{lvl:.0f}%  {fu.get('gal_left', 0):.1f} gal"
       det = f"~{fu['range_mi']:.0f} mi range" if fu.get("range_mi") is not None else ""
-      if fu.get("trip_mpg"):
-        det += f", last drive {fu['trip_mpg']:.0f} mpg"
+      if fu.get("tank_mpg"):
+        det += f", this tank {fu['tank_mpg']:.1f} mpg"
     else:
       val, col, det = "no reading yet", rl.WHITE, "read from the engine at every start"
     self._section(x, top + step, w, "Fuel", val, col, det)

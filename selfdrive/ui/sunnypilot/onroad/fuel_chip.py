@@ -1,8 +1,8 @@
 """
 LOCAL PATCH (sickopilot, 2026-12-06): fuel chip on the driving screen (left stack, under the battery voltage).
 
-  [pump]  62%  268 mi  30 mpg
-          tank   range  this drive (instant while it settles: first 0.3 mi)
+  [pump]  62%  268 mi  30.4 mpg          tank level, range, this tank's MPG (since the last fill-up; resets at a fill-up)
+  [gauge] 34 mpg  now                    live MPG over the last 5 s (LiveMpgChip); "idle" stopped, "coast" in fuel cut
 Tank % = the engine ECU's reading at car start minus the fuel burned since; range = gallons left x running average
 MPG (see sunnypilot/selfdrive/car/fuel_meter.py, which writes SHM_FILE once a second). Level colour: < 25 % yellow,
 < 12 % red. Hidden while there is no data (other cars, meter off).
@@ -61,12 +61,18 @@ class FuelChip:
       parts.append((self.font, FONT, f"{lvl:.0f}%", col))
       if d.get("range_mi") is not None:
         parts.append((self.font, FONT, f"{d['range_mi']:.0f} mi", WHITE))
-    mpg = d.get("trip_mpg") if (d.get("trip_mi") or 0) >= 0.3 else d.get("inst_mpg")
-    if mpg is not None:
-      parts.append((self.small, SMALL, f"{mpg:.0f} mpg", DIM))
-    elif not parts:
-      parts.append((self.small, SMALL, "-- mpg", DIM))
+    mpg = d.get("tank_mpg")
+    parts.append((self.small, SMALL, f"{mpg:.1f} mpg tank" if mpg is not None else "-- mpg tank", DIM))
     return parts
+
+  def _icon(self, x, y):
+    # pump: body, window, hose
+    ix, iy = x + 22, y + self.h / 2 - 16
+    ico = rl.Color(230, 230, 230, 255)
+    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(ix, iy, 22, 32), 0.2, 4, 3, ico)
+    rl.draw_rectangle(int(ix + 5), int(iy + 5), 12, 9, ico)
+    rl.draw_line_ex(rl.Vector2(ix + 22, iy + 8), rl.Vector2(ix + 30, iy + 14), 3, ico)
+    rl.draw_line_ex(rl.Vector2(ix + 30, iy + 14), rl.Vector2(ix + 30, iy + 28), 3, ico)
 
   def render(self, x, y):
     """draws the chip at (x, y); returns its width (0 when hidden)."""
@@ -77,16 +83,35 @@ class FuelChip:
     widths = [measure_text_cached(f, s, fs).x for f, fs, s, _ in parts]
     w = 22 + 34 + 20 + sum(widths) + gap * (len(parts) - 1) + 24
     rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, self.h), 0.5, 10, self.bg)
-    # pump icon: body, window, hose
-    ix, iy = x + 22, y + self.h / 2 - 16
-    ico = rl.Color(230, 230, 230, 255)
-    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(ix, iy, 22, 32), 0.2, 4, 3, ico)
-    rl.draw_rectangle(int(ix + 5), int(iy + 5), 12, 9, ico)
-    rl.draw_line_ex(rl.Vector2(ix + 22, iy + 8), rl.Vector2(ix + 30, iy + 14), 3, ico)
-    rl.draw_line_ex(rl.Vector2(ix + 30, iy + 14), rl.Vector2(ix + 30, iy + 28), 3, ico)
-    tx = ix + 34 + 20
+    self._icon(x, y)
+    tx = x + 22 + 34 + 20
     for (f, fs, s, col), tw in zip(parts, widths):
       sz = measure_text_cached(f, s, fs)
       rl.draw_text_ex(f, s, rl.Vector2(tx, y + (self.h - sz.y) / 2), fs, 0, col)
       tx += tw + gap
     return w
+
+
+GREEN = rl.Color(70, 200, 110, 255)
+
+
+class LiveMpgChip(FuelChip):
+  """live MPG over the last 5 s, separate from the tank chip"""
+
+  def _parts(self):
+    d = self.data
+    inst = d.get("inst_mpg")
+    if not d.get("moving", True):
+      return [(self.font, FONT, "idle", DIM)]
+    if inst is None:
+      return [(self.font, FONT, "coast", GREEN), (self.small, SMALL, "no fuel", DIM)]
+    col = GREEN if inst >= 35 else (WHITE if inst >= 20 else YELLOW)
+    return [(self.font, FONT, f"{inst:.0f} mpg", col), (self.small, SMALL, "now", DIM)]
+
+  def _icon(self, x, y):
+    # gauge: arc + needle
+    cx, cy = x + 22 + 16, y + self.h / 2 + 8
+    ico = rl.Color(230, 230, 230, 255)
+    rl.draw_ring(rl.Vector2(cx, cy), 13, 16, 180, 360, 24, ico)
+    rl.draw_line_ex(rl.Vector2(cx, cy), rl.Vector2(cx + 9, cy - 11), 3, ico)
+    rl.draw_circle(int(cx), int(cy), 3, ico)
