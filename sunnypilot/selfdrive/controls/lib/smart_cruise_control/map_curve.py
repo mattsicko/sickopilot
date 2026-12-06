@@ -127,6 +127,22 @@ TURN_FILE = os.getenv("SP_TURN_SPEED_FILE", "/dev/shm/sp_turn_speed")        # p
 TURN_LOOK_T, TURN_LOOK_MIN = 8.0, 120.0   # s / m ahead the driving-screen turn speed covers
 WITH_STOCK_MARGIN = -0.3                  # m/s^2: camera predicts this much more lateral accel than the map -> stock too
 EXIT_DECEL = 0.4                          # m/s^2: don't speed up more than could be gently shed before the next bend
+# LOCAL PATCH (2026-12-06, drive be flag 1, West Sand Lake Rd R190, 10-drive memory): below START_DECEL the controller
+# said "clear road" and put no cap on speeding up, so speed-limit assist accelerated (+0.7, 44 -> 50 mph) into a known
+# bend and the car then braked -2.1 inside it. Now, on the open road too, never accelerate past what could be shed at
+# EXIT_DECEL before each bend ahead (the rule already used when exiting a bend). MC_HOLD_FOR_BEND=0 turns it off.
+# Replay of the real inputs showed the shed-at-EXIT_DECEL ceiling alone still allows ~49 mph until 8 s out (braking
+# only starts once START_DECEL is needed, the Toyota takes ~1 s to go from gas to real braking, and the camera reads
+# the bend tighter close in), so the hold plans to be AT the bend's speed HOLD_NEAR_T seconds before reaching it.
+HOLD_FOR_BEND = os.getenv("MC_HOLD_FOR_BEND", "1") == "1"
+HOLD_MARGIN = 0.3                         # m/s: only hold when the bend limit is clearly below the set speed
+HOLD_NEAR_T = float(os.getenv("MC_HOLD_NEAR_T", "3.0"))   # s
+# the hold only stops speeding up (floor HOLD_MIN_A): letting it also slow the car made sharp intersection-type turns
+# 10-15 mph slower in the regression sims (crawling 3 s before the turn); slowing stays with the braking logic
+HOLD_MIN_A = float(os.getenv("MC_HOLD_MIN_A", "0.0"))
+# past the tightest point the brake was released at JERK_OUT (0.5 m/s^3): from -2.1 that is 4 s of braking carried on
+# through the bend (drive be: 38 mph where 43-44 fit). Release faster once the road no longer asks for braking.
+JERK_OUT_EXIT = float(os.getenv("MC_JERK_OUT_EXIT", "1.0"))
 SNAP_OK_M, GPS_ACC_OK, FIX_MAX_AGE = 15.0, 15.0, 1.5
 DT = 0.05
 
@@ -455,7 +471,10 @@ class MapCurve:
     if v_ego > v_now:
       a_need = min(a_need, (v_now - v_ego) / 1.0)
     v_lim_now = float(min(np.min(np.sqrt(v_allow ** 2 + 2 * EXIT_DECEL * d_eff)), v_now, np.min(v_cam_pts)))
+    v_hold = float(min(np.min(np.sqrt(v_allow ** 2 + 2 * EXIT_DECEL * np.maximum(d_eff - v_ego * HOLD_NEAR_T, 0.0))),
+                       v_now, np.min(v_cam_pts))) if HOLD_FOR_BEND else V_CRUISE_UNSET
 
+    holding = False
     if a_need < -START_DECEL or (self.braking and a_need < -STAY_DECEL):
       self.braking, self.exiting = True, False
       target_a = max(a_need, A_MIN)
@@ -464,6 +483,10 @@ class MapCurve:
       self.braking = False
       self.exiting = v_ego < v_cruise - 0.5
       target_a = float(np.clip((min(v_cruise, v_lim_now) - v_ego) / 2.0, 0.0, A_OUT)) if self.exiting else 0.0
+    elif HOLD_FOR_BEND and v_hold < min(v_cruise, V_CRUISE_UNSET) - HOLD_MARGIN and v_hold < v_ego + A_OUT * 2.0:
+      # a bend ahead limits how fast we may get: don't speed up past what lets us be at its speed HOLD_NEAR_T s before it
+      holding = True
+      target_a = float(np.clip((v_hold - v_ego) / 2.0, HOLD_MIN_A, A_OUT))
     else:
       self.why = "clear road"
       self.reset(a_ego); return True     # map in charge, nothing to do: stock vision stays replaced
@@ -472,12 +495,13 @@ class MapCurve:
       jerk = JERK_IN_URGENT if target_a < self.a_cmd - 0.5 else JERK_IN
       self.a_cmd = max(target_a, self.a_cmd - jerk * DT)
     else:
-      self.a_cmd = min(target_a, self.a_cmd + JERK_OUT * DT)
+      jerk_out = JERK_OUT_EXIT if (self.exiting and target_a >= 0.0 and self.a_cmd < 0.0) else JERK_OUT
+      self.a_cmd = min(target_a, self.a_cmd + jerk_out * DT)
     self.active = True
     self.why = "braking" if self.braking else ("exiting" if self.exiting else "holding")
     self.output_v_target = max(v_ego + self.a_cmd * 1.0, 0.0)
     self.output_a_target = self.a_cmd
-    if not self.braking and not self.exiting:
+    if not self.braking and not self.exiting and not holding:
       self.active = False
       self.output_v_target = V_CRUISE_UNSET
     return True

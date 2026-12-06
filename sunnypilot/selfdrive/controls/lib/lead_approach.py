@@ -31,6 +31,19 @@ STOCK_SHARE = ([5.0, 12.0], [0.85, 0.0])   # min share of stock braking vs time 
 BLEND_TTC = 2.5     # s above TTC_DANGER over which control blends into stock
 BLEND_A = 0.6       # m/s^2 below A_NEEDED_MAX
 BLEND_ROOM = 10.0   # m above the 5 m room limit
+# LOCAL PATCH (2026-12-06, drive be flag 2: car ahead slowing 16 mph -> stopped at an intersection, 32 mph approach):
+# a braking lead (aLeadK < -1.5) handed straight to stock, which braked lightly to 72 m, then -2.25 for 2.5 s and left
+# the car crawling 25-30 m back. A lead that is coming to a stop is now planned for where it will stop:
+#   stop point = distance + lead_speed^2 / (2 x max(its braking, STOP_LEAD_B))   (assumes at least STOP_LEAD_B braking:
+#   a lead braking gently is assumed to stop sooner than it will, one braking hard is taken at its own rate)
+#   needed     = own_speed^2 / (2 x (stop point - stop gap))  -> one steady stop instead of a late, hard one
+# Only for slow leads (< STOP_LEAD_V or < half our speed) that are braking or nearly stopped; the other hand-backs
+# (time to reach < 4 s, inside the gap, needed > 2.0) still apply, and the stock-share floor still applies.
+STOP_LEAD_V = 7.0     # m/s (~16 mph)
+STOP_LEAD_A = -0.3    # m/s^2: lead counts as stopping when braking at least this hard (or below STOP_LEAD_SLOW)
+STOP_LEAD_SLOW = 2.0  # m/s
+STOP_LEAD_B = 1.0     # m/s^2: minimum braking assumed for a stopping lead
+STOP_F = 1.05         # steady: a hair more than needed
 
 
 class LeadApproach:
@@ -56,12 +69,18 @@ class LeadApproach:
     gap = t_follow * v_lead + STOP_M + EXTRA_M
     room = lead.dRel - gap
     ttc = lead.dRel / closing
-    needed = closing ** 2 / (2.0 * max(room, 0.5)) + max(-lead.aLeadK, 0.0) * 0.5
+    stopping = (v_lead < STOP_LEAD_V or v_lead < 0.5 * v_ego) and (lead.aLeadK < STOP_LEAD_A or v_lead < STOP_LEAD_SLOW)
+    if stopping:
+      b = max(-lead.aLeadK, STOP_LEAD_B)
+      room = lead.dRel + v_lead ** 2 / (2.0 * b) - (STOP_M + EXTRA_M)
+      needed = v_ego ** 2 / (2.0 * max(room, 0.5))
+    else:
+      needed = closing ** 2 / (2.0 * max(room, 0.5)) + max(-lead.aLeadK, 0.0) * 0.5
     self.needed = needed
-    if room <= 5.0 or ttc < TTC_DANGER or lead.aLeadK < A_LEAD_DANGER or needed > A_NEEDED_MAX:
+    if room <= 5.0 or ttc < TTC_DANGER or (lead.aLeadK < A_LEAD_DANGER and not stopping) or needed > A_NEEDED_MAX:
       self.reason = "stock (close / fast closing)"
       return self._handoff(a_stock, was, hard=True)
-    f = float(np.interp(ttc, *F_TTC))
+    f = STOP_F if stopping else float(np.interp(ttc, *F_TTC))
     target = -needed * f
     if a_stock > target and a_stock > 0.0 and needed < 0.1:
       target = 0.0      # barely closing and far: just don't accelerate toward it
@@ -85,7 +104,7 @@ class LeadApproach:
       out = min(out, a_stock * float(np.interp(ttc, *STOCK_SHARE)))
     self.a_out = out
     self.active = True
-    self.reason = "smooth approach"
+    self.reason = "smooth stop" if stopping else "smooth approach"
     return self.a_out
 
   def _handoff(self, a_stock, was, hard=False):
