@@ -10,8 +10,11 @@ Fuel flow (the car has no fuel-rate signal; OBD PID 0x5E is unsupported):
 Tank level: the ECU's fuel level read at car start (fuel_level.py, OBD PID 0x2F) minus the fuel burned since; when
 no reading came in, it continues from the last saved level.
 Range: gallons left x a running-average MPG (forgets over ~AVG_FORGET_MI miles; seeded with Fuelio's 29.7 mpg).
-Outputs: SHM_FILE (json, 1 Hz) for the driving screen; STATE_FILE (json, every PERSIST_S and on big changes) for the
-home card, the next start and sdr's sync. card.py drops it on any error.
+Dash odometer (2026-12-06): 0x611 UI_SETTING bytes 4-7 & 0xFFFFF = whole miles, the number on the dash / in Fuelio,
+broadcast ~1 Hz (the ECU's OBD odometer runs ~4 mi ahead). The first one seen this drive is added to this start's
+fuel reading (HISTORY_FILE last line, key dash_odo_mi) so fill-ups line up with Fuelio; the latest is in the state.
+Outputs: SHM_FILE (json, 1 Hz) for the driving screen; STATE_FILE (json, every PERSIST_S) = the "parked" values once
+the car is turned off (card stops with the ignition), synced by sdr when the comma is home. card.py drops it on any error.
 """
 import json
 import math
@@ -20,9 +23,10 @@ import time
 
 OUT_DIR = os.getenv("SP_FUEL_DIR", "/data/fuelscan")
 STATE_FILE = os.path.join(OUT_DIR, "fuel_state.json")
+HISTORY_FILE = os.path.join(OUT_DIR, "fuel_level_history.jsonl")
 SHM_FILE = os.getenv("SP_FUEL_SHM", "/dev/shm/sp_fuel")
 
-LOAD_ADDR, RPM_ADDR = 0x361, 0x1C4
+LOAD_ADDR, RPM_ADDR, ODO_ADDR = 0x361, 0x1C4, 0x611
 ETA = 0.41
 LHV_J_PER_G = 43400.0
 K_G_PER_S = 2.0 * 2.0 * math.pi / 60.0 / (ETA * LHV_J_PER_G)   # per (b1 x rpm)
@@ -35,7 +39,7 @@ AVG_FORGET_MI = 300.0
 SEED_MPG, SEED_MI = 29.7, 300.0
 INST_WINDOW_S = 5.0
 PUBLISH_S = 1.0
-PERSIST_S = 30.0
+PERSIST_S = 10.0                   # the last write before the ignition goes off = the parked values
 MAX_DT_NS = 200_000_000
 
 
@@ -76,6 +80,9 @@ class FuelMeter:
       self.start_pct, self.start_src = None, "none"
       self.odo_mi = None
     self.prev_level = prev.get("level_pct")
+    self.dash_odo = None
+    self.dash_odo_start = None
+    self._reading_t = start_reading.get("t") if (start_reading and start_reading.get("pct") is not None) else None
     os.makedirs(OUT_DIR, exist_ok=True)
 
   # ---------- per card frame ----------
@@ -89,6 +96,13 @@ class FuelMeter:
           continue
         if address == RPM_ADDR and len(d) >= 2:
           self.rpm = max(int.from_bytes(d[0:2], "big", signed=True) * 0.78125, 0.0)
+        elif address == ODO_ADDR and len(d) == 8:
+          odo = int.from_bytes(d[4:8], "big") & 0xFFFFF
+          if 1000 < odo < 999999:
+            self.dash_odo = odo
+            if self.dash_odo_start is None:
+              self.dash_odo_start = odo
+              self._tag_reading(odo)
         elif address == LOAD_ADDR and len(d) >= 2:
           if self._t_load is not None and 0 < nanos - self._t_load < MAX_DT_NS:
             b1 = d[1]
@@ -112,6 +126,27 @@ class FuelMeter:
     if now - self._t_pub >= PUBLISH_S:
       self._t_pub = now
       self._publish(now)
+
+  def _tag_reading(self, odo):
+    """add the dash odometer to this start's ECU reading (last history line), once"""
+    if self._reading_t is None:
+      return
+    try:
+      with open(HISTORY_FILE) as f:
+        lines = f.read().splitlines()
+      if not lines:
+        return
+      last = json.loads(lines[-1])
+      if abs(last.get("t", 0) - self._reading_t) > 1.0 or "dash_odo_mi" in last:
+        return
+      last["dash_odo_mi"] = odo
+      lines[-1] = json.dumps(last)
+      tmp = HISTORY_FILE + ".tmp"
+      with open(tmp, "w") as f:
+        f.write("\n".join(lines) + "\n")
+      os.replace(tmp, HISTORY_FILE)
+    except (OSError, ValueError):
+      pass
 
   # ---------- numbers ----------
   def trip_gal(self):
@@ -144,7 +179,8 @@ class FuelMeter:
                 avg_mpg=round(avg, 1), inst_mpg=round(min(inst, 99.9), 1) if inst is not None else None,
                 gph=round(dg / span_h, 2), trip_mi=round(self.trip_mi(), 2), trip_gal=round(self.trip_gal(), 3),
                 trip_mpg=round(self.trip_mi() / self.trip_gal(), 1) if self.trip_gal() > 0.02 else None,
-                start_pct=self.start_pct, start_src=self.start_src, odo_mi_start=self.odo_mi, t=time.time())
+                start_pct=self.start_pct, start_src=self.start_src, odo_mi_start=self.odo_mi,
+                dash_odo_mi=self.dash_odo, dash_odo_start=self.dash_odo_start, t=time.time())
 
   def _publish(self, now):
     snap = self.snapshot()
