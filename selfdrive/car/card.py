@@ -118,6 +118,13 @@ class Car:
       self.CP = self.CI.CP
       self.CP_SP = self.CI.CP_SP
 
+      # LOCAL PATCH (sickopilot, 2026-12-06): fuel level via OBD-II, every car start (panda still in ELM327 mode here)
+      try:
+        from openpilot.sunnypilot.selfdrive.car.fuel_level import read_fuel_level
+        read_fuel_level(*self.can_callbacks, log=lambda r: cloudlog.event("fuel_level", **r))
+      except Exception:
+        cloudlog.exception("sickopilot: fuel level read failed")
+
       # continue onto next fingerprinting step in pandad
       self.params.put_bool("FirmwareQueryDone", True)
     else:
