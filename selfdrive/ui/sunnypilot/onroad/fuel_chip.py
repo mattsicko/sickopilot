@@ -1,0 +1,92 @@
+"""
+LOCAL PATCH (sickopilot, 2026-12-06): fuel chip on the driving screen (left stack, under the battery voltage).
+
+  [pump]  62%  268 mi  30 mpg
+          tank   range  this drive (instant while it settles: first 0.3 mi)
+Tank % = the engine ECU's reading at car start minus the fuel burned since; range = gallons left x running average
+MPG (see sunnypilot/selfdrive/car/fuel_meter.py, which writes SHM_FILE once a second). Level colour: < 25 % yellow,
+< 12 % red. Hidden while there is no data (other cars, meter off).
+"""
+import json
+import os
+import time
+
+import pyray as rl
+
+from openpilot.system.ui.lib.application import gui_app, FontWeight
+from openpilot.system.ui.lib.text_measure import measure_text_cached
+
+SHM_FILE = os.getenv("SP_FUEL_SHM", "/dev/shm/sp_fuel")
+STALE_S = 5.0
+FONT = 40
+SMALL = 30
+WHITE = rl.Color(255, 255, 255, 255)
+DIM = rl.Color(170, 170, 170, 255)
+YELLOW = rl.Color(235, 200, 40, 255)
+RED = rl.Color(230, 60, 60, 255)
+
+
+class FuelChip:
+  def __init__(self, height=58, bg=rl.Color(0, 0, 0, 150)):
+    self.h = height
+    self.bg = bg
+    self.font = gui_app.font(FontWeight.MEDIUM)
+    self.small = gui_app.font(FontWeight.NORMAL)
+    self.data = None
+    self._t_read = 0.0
+
+  def _refresh(self):
+    now = time.monotonic()
+    if now - self._t_read < 1.0:
+      return
+    self._t_read = now
+    try:
+      with open(SHM_FILE) as f:
+        d = json.load(f)
+      self.data = d if time.time() - d.get("t", 0) < STALE_S or os.getenv("SP_FUEL_PREVIEW") else None
+    except (OSError, ValueError):
+      self.data = None
+
+  @property
+  def visible(self):
+    self._refresh()
+    return self.data is not None
+
+  def _parts(self):
+    d = self.data
+    lvl = d.get("level_pct")
+    parts = []
+    if lvl is not None:
+      col = RED if lvl < 12 else (YELLOW if lvl < 25 else WHITE)
+      parts.append((self.font, FONT, f"{lvl:.0f}%", col))
+      if d.get("range_mi") is not None:
+        parts.append((self.font, FONT, f"{d['range_mi']:.0f} mi", WHITE))
+    mpg = d.get("trip_mpg") if (d.get("trip_mi") or 0) >= 0.3 else d.get("inst_mpg")
+    if mpg is not None:
+      parts.append((self.small, SMALL, f"{mpg:.0f} mpg", DIM))
+    elif not parts:
+      parts.append((self.small, SMALL, "-- mpg", DIM))
+    return parts
+
+  def render(self, x, y):
+    """draws the chip at (x, y); returns its width (0 when hidden)."""
+    if not self.visible:
+      return 0
+    parts = self._parts()
+    gap = 22
+    widths = [measure_text_cached(f, s, fs).x for f, fs, s, _ in parts]
+    w = 22 + 34 + 20 + sum(widths) + gap * (len(parts) - 1) + 24
+    rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, self.h), 0.5, 10, self.bg)
+    # pump icon: body, window, hose
+    ix, iy = x + 22, y + self.h / 2 - 16
+    ico = rl.Color(230, 230, 230, 255)
+    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(ix, iy, 22, 32), 0.2, 4, 3, ico)
+    rl.draw_rectangle(int(ix + 5), int(iy + 5), 12, 9, ico)
+    rl.draw_line_ex(rl.Vector2(ix + 22, iy + 8), rl.Vector2(ix + 30, iy + 14), 3, ico)
+    rl.draw_line_ex(rl.Vector2(ix + 30, iy + 14), rl.Vector2(ix + 30, iy + 28), 3, ico)
+    tx = ix + 34 + 20
+    for (f, fs, s, col), tw in zip(parts, widths):
+      sz = measure_text_cached(f, s, fs)
+      rl.draw_text_ex(f, s, rl.Vector2(tx, y + (self.h - sz.y) / 2), fs, 0, col)
+      tx += tw + gap
+    return w

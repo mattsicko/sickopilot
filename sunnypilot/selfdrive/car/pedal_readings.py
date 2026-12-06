@@ -45,13 +45,14 @@ class PedalReadings:
     for nanos, frames in can_list:
       self._t_now = max(self._t_now, nanos)
       for f in frames:
-        if f.src != 0 or (f.address != GAS_ADDR and f.address != BRAKE_ADDR):
+        # can_capnp_to_list gives (address, dat, src) tuples (fixed 2026-12-06: .src on a tuple disabled the strip)
+        address, d, src = (f.address, f.dat, f.src) if hasattr(f, "address") else f
+        if src != 0 or (address != GAS_ADDR and address != BRAKE_ADDR):
           continue
-        d = f.dat
         if len(d) != 8:
           continue
-        if f.address == GAS_ADDR:
-          if not _checksum_ok(f.address, d):
+        if address == GAS_ADDR:
+          if not _checksum_ok(address, d):
             continue
           self.gas = d[6] * 0.005
           self.torque = int.from_bytes(d[3:5], "big", signed=True) / 32.0

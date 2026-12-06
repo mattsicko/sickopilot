@@ -119,9 +119,10 @@ class Car:
       self.CP_SP = self.CI.CP_SP
 
       # LOCAL PATCH (sickopilot, 2026-12-06): fuel level via OBD-II, every car start (panda still in ELM327 mode here)
+      self._fuel_start = None
       try:
         from openpilot.sunnypilot.selfdrive.car.fuel_level import read_fuel_level
-        read_fuel_level(*self.can_callbacks, log=lambda r: cloudlog.event("fuel_level", **r))
+        self._fuel_start = read_fuel_level(*self.can_callbacks, log=lambda r: cloudlog.event("fuel_level", **r))
       except Exception:
         cloudlog.exception("sickopilot: fuel level read failed")
 
@@ -203,6 +204,14 @@ class Car:
       cloudlog.exception("pedal_readings init failed")
       self.pedal_readings = None
 
+    # sickopilot (2026-12-06): live fuel meter - tank level, range, MPG (display only, dropped on any error)
+    try:
+      from openpilot.sunnypilot.selfdrive.car.fuel_meter import FuelMeter
+      self.fuel_meter: FuelMeter | None = FuelMeter(self.CP, getattr(self, "_fuel_start", None))
+    except Exception:
+      cloudlog.exception("fuel_meter init failed")
+      self.fuel_meter = None
+
     # log fingerprint in sentry
     sunnypilot_interfaces.log_fingerprint(self.CP)
 
@@ -221,6 +230,12 @@ class Car:
       except Exception:
         cloudlog.exception("pedal_readings failed, disabled for this drive")
         self.pedal_readings = None
+    if self.fuel_meter is not None:
+      try:
+        self.fuel_meter.update(can_list, CS.vEgo)
+      except Exception:
+        cloudlog.exception("fuel_meter failed, disabled for this drive")
+        self.fuel_meter = None
     if self.CP.brand == 'mock':
       CS, CS_SP = self.mock_carstate.update(CS, CS_SP)
 

@@ -45,6 +45,8 @@ class HudRendererSP(HudRenderer):
     self._turn = _try(TurnSpeedChip)  # LOCAL PATCH (2026-12-04): planned speed for the turn ahead
     from openpilot.selfdrive.ui.sunnypilot.battery_voltage import BatteryVoltageChip
     self._battery = _try(lambda: BatteryVoltageChip(58, bg=rl.Color(0, 0, 0, 150), running=True))  # LOCAL PATCH
+    from openpilot.selfdrive.ui.sunnypilot.onroad.fuel_chip import FuelChip
+    self._fuel = _try(lambda: FuelChip(58, bg=rl.Color(0, 0, 0, 150)))  # LOCAL PATCH (2026-12-06): tank %, range, mpg
     from openpilot.selfdrive.ui.sunnypilot.onroad.speed_limit_sign import SpeedLimitSign
     self._speed_limit = _try(SpeedLimitSign)  # LOCAL PATCH: posted speed limit next to MAX
     self._rocket_fuel = _try(RocketFuel)
@@ -120,6 +122,10 @@ class HudRendererSP(HudRenderer):
       by += 58 + 14
     if self._battery:
       self._safe("battery", lambda: self._battery.render(rect.x + 60, by))
+      by += 58 + 14
+    if self._fuel:
+      y_fuel = by
+      self._safe("fuel", lambda: self._fuel.render(rect.x + 60, y_fuel))
     if self._rocket_fuel and ui_state.rocket_fuel:
       self._safe("accel_bar", lambda: self._rocket_fuel.render(rect, ui_state.sm))
     if self._sats:  # right side, under the experimental-mode button

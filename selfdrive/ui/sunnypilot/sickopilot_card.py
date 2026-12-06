@@ -6,6 +6,8 @@ LOCAL PATCH (sickopilot, 2026-12-04): right-hand home-screen card (replaces the 
                    last drive, when
   Flagged moments  /data/sp_bookmarks.jsonl (flag button on the driving screen): flags of the latest drive;
                    /data/sp_sync/flags_home (written by sdr's commasync): how many of all flags reached home
+  Fuel             /data/fuelscan/fuel_state.json (fuel_meter in card, 2026-12-06): tank % at the end of the last
+                   drive (ECU reading at start - fuel burned), gallons, range, last drive's MPG
   Storage          free space on /data
 Files are re-read every 5 s.
 """
@@ -22,6 +24,8 @@ from openpilot.system.ui.widgets import Widget
 SYNC_DIR = os.getenv("SP_SYNC_DIR", "/data/sp_sync")
 BOOKMARK_FILE = os.getenv("SP_BOOKMARK_FILE", "/data/sp_bookmarks.jsonl")
 DATA_DIR = os.getenv("SP_DATA_DIR", "/data")
+FUEL_STATE = os.path.join(os.getenv("SP_FUEL_DIR", "/data/fuelscan"), "fuel_state.json")
+RED = rl.Color(230, 80, 60, 255)
 YELLOW = rl.Color(240, 190, 40, 255)
 DIM = rl.Color(130, 130, 130, 255)
 LINE = rl.Color(80, 80, 80, 255)
@@ -39,6 +43,7 @@ class SickopilotCard(Widget):
     self.flags_total = 0
     self.flags_home = None
     self.free_gb = None
+    self.fuel = None
 
   def _refresh(self):
     now = time.monotonic()
@@ -60,6 +65,11 @@ class SickopilotCard(Widget):
       self.flags_total = self.flags_last = 0
     self.flags_home = _read(os.path.join(SYNC_DIR, "flags_home"), int)
     try:
+      with open(FUEL_STATE) as f:
+        self.fuel = json.load(f)
+    except (OSError, ValueError):
+      self.fuel = None
+    try:
       st = os.statvfs(DATA_DIR)
       self.free_gb = st.f_bavail * st.f_frsize / 1e9
     except OSError:
@@ -70,11 +80,12 @@ class SickopilotCard(Widget):
 
   def _section(self, x, y, w, title, value, value_col, detail, first=False):
     if not first:
-      rl.draw_line_ex(rl.Vector2(x, y - 26), rl.Vector2(x + w, y - 26), 2, LINE)
-    self._text(self.normal, title, x, y, 42, GREY)
-    self._text(self.semi, value, x, y + 52, 58, value_col)
+      rl.draw_line_ex(rl.Vector2(x, y - 14), rl.Vector2(x + w, y - 14), 2, LINE)
+    # compact since the Fuel section made it four (2026-12-06): fits a ~175 px step with the divider 14 px above
+    self._text(self.normal, title, x, y, 38, GREY)
+    self._text(self.semi, value, x, y + 44, 52, value_col)
     if detail:
-      self._text(self.normal, detail, x, y + 122, 38, DIM)
+      self._text(self.normal, detail, x, y + 100, 34, DIM)
 
   def _render(self, rect: rl.Rectangle):
     self._refresh()
@@ -83,7 +94,7 @@ class SickopilotCard(Widget):
     x, w = rect.x + 64, rect.width - 128
     self._text(self.bold, "sickopilot", x, rect.y + 52, 64)
     top = rect.y + 170
-    step = (rect.height - 200) / 3
+    step = (rect.height - 200) / 4
 
     # road memory (learned on the comma after every drive)
     ln = self.learn
@@ -97,6 +108,19 @@ class SickopilotCard(Widget):
       det = "learns after every drive"
     self._section(x, top, w, "Road memory", val, rl.WHITE, det, first=True)
 
+    # fuel (tank level at the end of the last drive)
+    fu = self.fuel
+    if fu and fu.get("level_pct") is not None:
+      lvl = fu["level_pct"]
+      col = RED if lvl < 12 else (YELLOW if lvl < 25 else rl.WHITE)
+      val = f"{lvl:.0f}%  {fu.get('gal_left', 0):.1f} gal"
+      det = f"~{fu['range_mi']:.0f} mi range" if fu.get("range_mi") is not None else ""
+      if fu.get("trip_mpg"):
+        det += f", last drive {fu['trip_mpg']:.0f} mpg"
+    else:
+      val, col, det = "no reading yet", rl.WHITE, "read from the engine at every start"
+    self._section(x, top + step, w, "Fuel", val, col, det)
+
     # flagged moments
     if self.flags_last:
       val = f"{self.flags_last} flag{'s' if self.flags_last != 1 else ''} last drive"
@@ -106,10 +130,10 @@ class SickopilotCard(Widget):
         det, col = "sent home when parked at home", YELLOW
     else:
       val, col, det = "none last drive", rl.WHITE, "tap the flag while driving"
-    self._section(x, top + step, w, "Flagged moments", val, col, det)
+    self._section(x, top + 2 * step, w, "Flagged moments", val, col, det)
 
     # storage
     if self.free_gb is not None:
-      col = GREEN if self.free_gb > 10 else (YELLOW if self.free_gb > 3 else rl.Color(230, 80, 60, 255))
-      self._section(x, top + 2 * step, w, "Storage", f"{self.free_gb:.0f} GB free", col,
+      col = GREEN if self.free_gb > 10 else (YELLOW if self.free_gb > 3 else RED)
+      self._section(x, top + 3 * step, w, "Storage", f"{self.free_gb:.0f} GB free", col,
                     "5 newest flagged moments protected")
