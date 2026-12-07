@@ -41,6 +41,44 @@ def add_ubx_checksum(msg: bytes) -> bytes:
     B = (B + A) % 256
   return msg + bytes([A, B])
 
+# LOCAL PATCH (sickopilot, 2026-12-07, Matt): the comma has no battery clock and no internet on the road (no comma
+# prime), so every cold boot starts at the systemd build date and stock sends the GPS chip no time and no position
+# (2026-12-07: 13 satellites in view at 60 s, first fix at 354 s). Give it the last saved position at boot (locationd
+# saves LastGPSPositionLLK once a minute while the fix is good), and the time as soon as the comma learns it later
+# (e.g. home Wi-Fi), instead of only at boot.
+LAST_POS_ACC_M = 10_000.   # the car can't move while the comma is off, but allow for a stale save / tow / ferry
+
+
+def send_time_hint(pigeon) -> bool:
+  if not system_time_valid():
+    return False
+  t_now = datetime.now(UTC).replace(tzinfo=None)
+  # UBX-MGA-INI-TIME_UTC
+  msg = add_ubx_checksum(b"\xB5\x62\x13\x40\x18\x00" + struct.pack("<BBBBHBBBBBxIHxxI",
+    0x10, 0x00, 0x00, 0x80, t_now.year, t_now.month, t_now.day, t_now.hour, t_now.minute, t_now.second, 0, 30, 0))
+  pigeon.send_with_ack(msg, ack=UBLOX_ASSIST_ACK)
+  cloudlog.warning("Sending current time to ublox")
+  return True
+
+
+def send_position_hint(pigeon) -> bool:
+  try:
+    import json
+    raw = Params().get("LastGPSPositionLLK")
+    pos = json.loads(raw.decode() if isinstance(raw, bytes) else raw) if raw else None
+    lat, lon, alt = float(pos["latitude"]), float(pos["longitude"]), float(pos.get("altitude", 0.0))
+  except Exception:
+    return False
+  if not (-90 < lat < 90 and -180 < lon < 180) or (lat == 0 and lon == 0):
+    return False
+  # UBX-MGA-INI-POS_LLH: type 1, version 0, reserved[2], lat/lon 1e-7 deg, alt cm, posAcc cm
+  msg = add_ubx_checksum(b"\xB5\x62\x13\x40\x14\x00" + struct.pack("<BBxxiiiI",
+    0x01, 0x00, round(lat * 1e7), round(lon * 1e7), round(alt * 100), round(LAST_POS_ACC_M * 100)))
+  pigeon.send_with_ack(msg, ack=UBLOX_ASSIST_ACK)
+  cloudlog.warning(f"Sending last position to ublox ({lat:.3f}, {lon:.3f})")
+  return True
+
+
 def get_assistnow_messages(token: str) -> list[bytes]:
   # make request
   # TODO: implement adding the last known location
@@ -207,28 +245,12 @@ def init_pigeon(pigeon: TTYPigeon) -> bool:
       else:
         cloudlog.error(f"failed to restore almanac backup, status: {restore_status}")
 
-      # sending time to ublox
-      if system_time_valid():
-        t_now = datetime.now(UTC).replace(tzinfo=None)
-        cloudlog.warning("Sending current time to ublox")
-
-        # UBX-MGA-INI-TIME_UTC
-        msg = add_ubx_checksum(b"\xB5\x62\x13\x40\x18\x00" + struct.pack("<BBBBHBBBBBxIHxxI",
-          0x10,
-          0x00,
-          0x00,
-          0x80,
-          t_now.year,
-          t_now.month,
-          t_now.day,
-          t_now.hour,
-          t_now.minute,
-          t_now.second,
-          0,
-          30,
-          0
-        ))
-        pigeon.send_with_ack(msg, ack=UBLOX_ASSIST_ACK)
+      # sending time (if the clock is right) and the last saved position to ublox
+      send_time_hint(pigeon)
+      try:   # optional: never let the hint fail the whole init
+        send_position_hint(pigeon)
+      except TimeoutError:
+        cloudlog.warning("position hint: no ack from ublox")
 
       # try getting AssistNow if we have a token
       token = Params().get('AssistNowToken')
@@ -279,18 +301,32 @@ def run_receiving(duration: int = 0):
 
   start_time = time.monotonic()
   last_almanac_save = time.monotonic()
+  time_sent = system_time_valid()   # init already sent it
+  last_time_check = time.monotonic()
   while (duration == 0) or (time.monotonic() - start_time < duration):
     dat = pigeon.receive()
     if len(dat) > 0:
       if dat[0] == 0x00:
         cloudlog.warning("received invalid data from ublox, re-initing!")
         init(pigeon)
+        time_sent = system_time_valid()
         continue
 
       # send out to socket
       msg = messaging.new_message('ubloxRaw', len(dat), valid=True)
       msg.ubloxRaw = dat[:]
       pm.send('ubloxRaw', msg)
+
+      # clock became valid after boot (e.g. Wi-Fi NTP): give the receiver the time now, once
+      if not time_sent and time.monotonic() - last_time_check > 1.0:
+        last_time_check = time.monotonic()
+        if system_time_valid():
+          time_sent = True
+          try:
+            send_time_hint(pigeon)
+            send_position_hint(pigeon)
+          except TimeoutError:
+            cloudlog.warning("late time hint: no ack from ublox")
 
       # save almanac every 5 minutes
       if (time.monotonic() - last_almanac_save) > 60*5:
