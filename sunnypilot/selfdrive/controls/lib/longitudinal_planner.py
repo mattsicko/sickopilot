@@ -148,7 +148,8 @@ class LongitudinalPlannerSP:
       try:
         r = self.resolver
         lim = r.speed_limit if (r.speed_limit_valid and r.speed_limit > 0) else (r.speed_limit_last if r.speed_limit_last_valid else 0.0)
-        ls_v = self.limit_speed.update(float(lim), v_ego, bool(long_enabled and not long_override), time.monotonic())
+        ls_v = self.limit_speed.update(float(lim), v_ego, bool(long_enabled and not long_override), time.monotonic(),
+                                       float(r.ahead_limit), float(r.ahead_dist))
         if ls_v < sla_v:
           sla_v, sla_a = ls_v, a_ego
       except Exception:

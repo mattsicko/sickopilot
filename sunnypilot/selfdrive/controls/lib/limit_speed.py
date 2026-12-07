@@ -12,6 +12,9 @@ How it drives:
     noticed the car waited a few seconds after every limit change before speeding up or slowing down.
   - slowing for a lower limit is smooth: the target handed to the planner is never more than 2 m/s below the
     current speed (~-0.6 m/s^2 braking; was 1 m/s = ~-0.34, half as fast to shed speed).
+  - a LOWER limit the map knows is coming (same road, GPS fix): a planned coast-down at ~PRE_DECEL m/s^2 so the car
+    reaches the new speed at the sign instead of starting there (2026-12-07, Matt: "start slowing sooner, smooth").
+    The camera can't see signs early, so this needs the map; at the sign the normal rules above take over.
   - the gas pedal overrides as usual.
 Writes the active target (mph) to /dev/shm/sp_limit_speed for the driving screen ("" when not active).
 """
@@ -29,6 +32,9 @@ MPH = 0.44704
 SETTLE_S = 0.25
 DOWN_STEP_MS = 2.0
 V_CRUISE_UNSET = 255.0
+PRE_DECEL = 0.5      # m/s^2 planned coast-down for a lower limit ahead
+PRE_HOLD_S = 5.0     # keep a lower-limit-ahead warning through short map dropouts (distance counted down by speed)
+PRE_LEAD_S = 3.0     # s of travel added: planner + brake response, so the slowing is done AT the sign (sim-tuned)
 
 
 def default_speed(limit_mph: int) -> int:
@@ -71,6 +77,7 @@ class LimitSpeed:
     self._last_read = -1e9
     self._written = None
     self.output_v_target = V_CRUISE_UNSET
+    self._ahead = None   # (limit m/s, distance m, time) of the last lower-limit-ahead warning
 
   def _reload(self, now):
     if now - self._last_read > 2.0:
@@ -78,8 +85,17 @@ class LimitSpeed:
       self.enabled = os.path.exists(FLAG)
       self.table = read_table()
 
-  def update(self, limit_ms: float, v_ego: float, long_active: bool, now: float) -> float:
+  def update(self, limit_ms: float, v_ego: float, long_active: bool, now: float,
+             ahead_ms: float = 0.0, ahead_dist: float = 0.0) -> float:
     self._reload(now)
+    if ahead_ms > 0:
+      self._ahead = (ahead_ms, ahead_dist, now)
+    elif self._ahead is not None:   # map dropout: keep the warning a few seconds, counting the distance down
+      a_lim, a_d, a_t = self._ahead
+      if now - a_t > PRE_HOLD_S and not (0 < limit_ms <= a_lim + 0.1):   # stale
+        self._ahead = None
+      else:
+        ahead_ms, ahead_dist = a_lim, max(0.0, a_d - v_ego * (now - a_t))
     if not self.enabled or limit_ms <= 0:
       self.target_mph = None
       self._cand = None
@@ -91,10 +107,20 @@ class LimitSpeed:
         self._cand, self._cand_t = want, now
       if want != self.target_mph and now - self._cand_t >= SETTLE_S:
         self.target_mph = want
+    if self._ahead is not None and self.target_mph is not None and \
+       self.target_mph <= round(speed_for_limit(self._ahead[0] / MPH, self.table)):
+      self._ahead = None   # the new limit's speed is now the normal target: warning done
     if self.target_mph is None or not long_active:
       self.output_v_target = V_CRUISE_UNSET
     else:
       v_t = self.target_mph * MPH
+      # lower limit coming up: coast down so we arrive at its speed at the sign. Distance 0 = at/past the sign while
+      # the map hasn't switched its current limit yet (it lags ~2 s): hold the new speed, don't speed back up.
+      if ahead_ms > 0:
+        v_new = speed_for_limit(ahead_ms / MPH, self.table) * MPH
+        if v_new < v_t:
+          d = max(0.0, ahead_dist - v_ego * PRE_LEAD_S)
+          v_t = min(v_t, (v_new ** 2 + 2 * PRE_DECEL * d) ** 0.5)
       self.output_v_target = max(v_t, v_ego - DOWN_STEP_MS)
     self._publish()
     return self.output_v_target

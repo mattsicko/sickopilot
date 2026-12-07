@@ -14,7 +14,6 @@ from openpilot.common.gps import get_gps_location_service
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD, get_sanitize_int_param
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_ADAPT_ACC
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType
 
 SpeedLimitSource = custom.LongitudinalPlanSP.SpeedLimit.Source
@@ -82,6 +81,8 @@ class SpeedLimitResolver:
     self.source = SpeedLimitSource.none
     self.gps_ok = False
     self._gps_ok_frames = 0
+    self.ahead_limit = 0.   # LOCAL PATCH: next LOWER map limit on this road (m/s), 0 = none / unknown
+    self.ahead_dist = 0.    # metres to where it starts
     # LOCAL PATCH: newest change wins between the car's sign camera and the map (priority policies). Last non-zero
     # value seen from each source; the source whose value changed most recently is in charge while it has a limit.
     self._seen = {SpeedLimitSource.car: 0., SpeedLimitSource.map: 0.}
@@ -154,6 +155,7 @@ class SpeedLimitResolver:
 
   def _get_from_map_data(self, sm: messaging.SubMaster) -> None:
     self._reset_limit_sources(SpeedLimitSource.map)
+    self.ahead_limit, self.ahead_dist = 0., 0.
     self._process_map_data(sm)
 
   def _process_map_data(self, sm: messaging.SubMaster) -> None:
@@ -173,20 +175,19 @@ class SpeedLimitResolver:
   def _calculate_map_data_limits(self, sm: messaging.SubMaster, speed_limit: float, next_speed_limit: float) -> None:
     map_data = sm['liveMapDataSP']
 
-    distance_since_fix = self.v_ego * (time.monotonic() - sm.logMonoTime[self._gps_location_service] * 1e-9)
+    # LOCAL PATCH: age of the MAP message (~1 Hz), not of the GPS fix (10 Hz, always fresh) - stock under-counted
+    # how far we drove since the map daemon measured the distance by up to ~1 s of travel
+    distance_since_fix = self.v_ego * max(0., time.monotonic() - sm.logMonoTime['liveMapDataSP'] * 1e-9)
     distance_to_speed_limit_ahead = max(0., map_data.speedLimitAheadDistance - distance_since_fix)
 
     self.limit_solutions[SpeedLimitSource.map] = speed_limit
     self.distance_solutions[SpeedLimitSource.map] = 0.
 
-    # FIXME-SP: this is not working as expected
-    if 0. < next_speed_limit < self.v_ego:
-      adapt_time = (next_speed_limit - self.v_ego) / LIMIT_ADAPT_ACC
-      adapt_distance = self.v_ego * adapt_time + 0.5 * LIMIT_ADAPT_ACC * adapt_time ** 2
-
-      if distance_to_speed_limit_ahead <= adapt_distance:
-        self.limit_solutions[SpeedLimitSource.map] = next_speed_limit
-        self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead
+    # LOCAL PATCH (sickopilot, 2026-12-07, Matt): the lower limit ahead is handed to limit_speed (Drive at My Speed),
+    # which plans a smooth coast-down to arrive at the new speed at the sign. Stock switched the limit itself early
+    # (when 1 m/s^2 from v_ego to the raw limit would just make it), which also moved the on-screen sign early.
+    if 0. < next_speed_limit < speed_limit:
+      self.ahead_limit, self.ahead_dist = next_speed_limit, distance_to_speed_limit_ahead
 
   def _get_source_solution_according_to_policy(self) -> custom.LongitudinalPlanSP.SpeedLimit.Source:
     sources_for_policy = self._policy_to_sources_map[self.policy]

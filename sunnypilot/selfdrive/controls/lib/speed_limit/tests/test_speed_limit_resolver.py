@@ -63,7 +63,7 @@ def setup_sm_mock(mocker: MockerFixture):
     'carStateSP': car_state_sp,
     'gpsLocation': gps_data,
   }[key]
-  sm_mock.logMonoTime = {'gpsLocation': int(time.monotonic() * 1e9)}
+  sm_mock.logMonoTime = {'gpsLocation': int(time.monotonic() * 1e9), 'liveMapDataSP': int(time.monotonic() * 1e9)}
   return sm_mock
 
 
@@ -147,7 +147,7 @@ class TestSpeedLimitResolverValidation:
     resolver = resolver_class()
     resolver.policy = policy
     sm_mock = setup_sm_mock(mocker)
-    sm_mock.logMonoTime = {'gpsLocation': int((time.monotonic() - 2 * GPS_MAX_AGE_S) * 1e9)}
+    sm_mock.logMonoTime = {'gpsLocation': int((time.monotonic() - 2 * GPS_MAX_AGE_S) * 1e9), 'liveMapDataSP': 0}
     resolver._get_from_map_data(sm_mock)
     assert resolver.limit_solutions[SpeedLimitSource.map] == 0.
     assert resolver.distance_solutions[SpeedLimitSource.map] == 0.
@@ -175,7 +175,7 @@ def test_newest_change_wins(policy, mocker: MockerFixture):
 
   def step(car_v, map_v):
     car.speedLimit, mp.speedLimit = car_v, map_v
-    sm.logMonoTime = {'gpsLocation': int(time.monotonic() * 1e9)}
+    sm.logMonoTime = {'gpsLocation': int(time.monotonic() * 1e9), 'liveMapDataSP': int(time.monotonic() * 1e9)}
     resolver.update(20., sm)
     return round(resolver.speed_limit, 1), resolver.source
 
@@ -213,9 +213,25 @@ def test_map_waits_for_steady_fix(mocker: MockerFixture, monkeypatch):
   sm['carStateSP'].speedLimit = 15.6
   sm['liveMapDataSP'].speedLimit = 24.6
   for i in range(110):   # 5.5 s at 20 Hz
-    sm.logMonoTime = {'gpsLocation': int(time.monotonic() * 1e9)}
+    sm.logMonoTime = {'gpsLocation': int(time.monotonic() * 1e9), 'liveMapDataSP': int(time.monotonic() * 1e9)}
     resolver.update(20., sm)
     if i < 95:
       assert resolver.source == SpeedLimitSource.car
   assert resolver.source == SpeedLimitSource.map
+
+
+def test_lower_limit_ahead_is_reported_not_switched(mocker: MockerFixture):
+  resolver = SpeedLimitResolver()
+  resolver.policy = Policy.map_data_priority
+  sm = setup_sm_mock(mocker)
+  mp = sm['liveMapDataSP']
+  mp.speedLimit, mp.speedLimitAhead, mp.speedLimitAheadValid, mp.speedLimitAheadDistance = 20.1, 17.9, True, 30.
+  sm['carStateSP'].speedLimit = 0.
+  resolver.update(22.3, sm)
+  assert resolver.speed_limit == 20.1                     # current limit stays until the sign
+  assert resolver.ahead_limit == 17.9
+  assert 0. < resolver.ahead_dist <= 30.
+  mp.speedLimitAhead = 24.6                                # a HIGHER limit ahead is not reported
+  resolver.update(22.3, sm)
+  assert resolver.ahead_limit == 0.
 
