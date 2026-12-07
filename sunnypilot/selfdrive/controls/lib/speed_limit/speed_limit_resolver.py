@@ -14,7 +14,7 @@ from openpilot.common.gps import get_gps_location_service
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD, get_sanitize_int_param
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MAP_DATA_AGE, LIMIT_ADAPT_ACC
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_ADAPT_ACC
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType
 
 SpeedLimitSource = custom.LongitudinalPlanSP.SpeedLimit.Source
@@ -22,6 +22,27 @@ SCHOOL_ZONE_MAX_MS = 20.5 * CV.MPH_TO_MS   # LOCAL PATCH: car sign readings <= 2
 SCHOOL_ZONE_KEEP_FLAG = os.path.join(os.getenv("SP_FLAG_DIR", "/data/panda_fw"), "school_zone_signs")
 
 ALL_SOURCES = tuple(SpeedLimitSource.schema.enumerants.values())
+
+# LOCAL PATCH (sickopilot, 2026-12-07, Matt): map data is only trusted with a live, accurate GPS fix. Until then the
+# map daemon keeps reporting the road at the LAST saved position (2026-12-07: ~6 min of "2nd Dyke Road 55" after a
+# cold start while the car camera read 30/35). Stock's age check compared time.monotonic() with the GPS epoch time,
+# so it never fired.
+GPS_MAX_AGE_S = 2.0
+GPS_MAX_ACC_M = 25.0
+GPS_SETTLE_S = 5.0     # after (re)gaining a fix the map daemon still reports the old road for a few seconds
+CAR_SIGN_GAP_S = 3.0   # camera blank this long, then a reading (even the same number) = a newly seen sign
+
+
+def gps_fix_ok(sm: messaging.SubMaster, service: str) -> bool:
+  """fresh (< GPS_MAX_AGE_S), has a fix, horizontal accuracy < GPS_MAX_ACC_M"""
+  try:
+    g = sm[service]
+    if sm.logMonoTime[service] <= 0:
+      return False
+    age = time.monotonic() - sm.logMonoTime[service] * 1e-9
+    return bool(g.hasFix and 0. < g.horizontalAccuracy < GPS_MAX_ACC_M and age < GPS_MAX_AGE_S)
+  except Exception:
+    return False
 
 
 class SpeedLimitResolver:
@@ -59,6 +80,13 @@ class SpeedLimitResolver:
       Policy.combined: [SpeedLimitSource.car, SpeedLimitSource.map],
     }
     self.source = SpeedLimitSource.none
+    self.gps_ok = False
+    self._gps_ok_frames = 0
+    # LOCAL PATCH: newest change wins between the car's sign camera and the map (priority policies). Last non-zero
+    # value seen from each source; the source whose value changed most recently is in charge while it has a limit.
+    self._seen = {SpeedLimitSource.car: 0., SpeedLimitSource.map: 0.}
+    self._latest = SpeedLimitSource.none
+    self._car_blank_frames = 0
     for source in ALL_SOURCES:
       self._reset_limit_sources(source)
 
@@ -129,11 +157,12 @@ class SpeedLimitResolver:
     self._process_map_data(sm)
 
   def _process_map_data(self, sm: messaging.SubMaster) -> None:
-    gps_data = sm[self._gps_location_service]
     map_data = sm['liveMapDataSP']
 
-    gps_fix_age = time.monotonic() - gps_data.unixTimestampMillis * 1e-3
-    if gps_fix_age > LIMIT_MAX_MAP_DATA_AGE:
+    # LOCAL PATCH: no live fix (or only just regained) = the map position is stale; use the car's sign camera only
+    self._gps_ok_frames = self._gps_ok_frames + 1 if gps_fix_ok(sm, self._gps_location_service) else 0
+    self.gps_ok = self._gps_ok_frames > 0 and self._gps_ok_frames * DT_MDL >= GPS_SETTLE_S
+    if not self.gps_ok:
       return
 
     speed_limit = map_data.speedLimit if map_data.speedLimitValid else 0.
@@ -142,10 +171,9 @@ class SpeedLimitResolver:
     self._calculate_map_data_limits(sm, speed_limit, next_speed_limit)
 
   def _calculate_map_data_limits(self, sm: messaging.SubMaster, speed_limit: float, next_speed_limit: float) -> None:
-    gps_data = sm[self._gps_location_service]
     map_data = sm['liveMapDataSP']
 
-    distance_since_fix = self.v_ego * (time.monotonic() - gps_data.unixTimestampMillis * 1e-3)
+    distance_since_fix = self.v_ego * (time.monotonic() - sm.logMonoTime[self._gps_location_service] * 1e-9)
     distance_to_speed_limit_ahead = max(0., map_data.speedLimitAheadDistance - distance_since_fix)
 
     self.limit_solutions[SpeedLimitSource.map] = speed_limit
@@ -163,6 +191,9 @@ class SpeedLimitResolver:
   def _get_source_solution_according_to_policy(self) -> custom.LongitudinalPlanSP.SpeedLimit.Source:
     sources_for_policy = self._policy_to_sources_map[self.policy]
 
+    if self.policy in (Policy.car_state_priority, Policy.map_data_priority):
+      return self._newest_source(sources_for_policy)
+
     if self.policy != Policy.combined:
       # They are ordered in the order of preference, so we pick the first that's non-zero
       for source in sources_for_policy:
@@ -174,6 +205,30 @@ class SpeedLimitResolver:
     if sources_with_limits:
       return min(sources_with_limits, key=lambda x: x[1])[0]
 
+    return SpeedLimitSource.none
+
+  def _newest_source(self, preference: list) -> custom.LongitudinalPlanSP.SpeedLimit.Source:
+    """LOCAL PATCH (sickopilot, 2026-12-07, Matt): whenever the car's sign camera or the map reports a NEW limit, that
+    one takes over at once. The camera can hang on to the previous road's sign after a turn (the map changes, so the
+    map wins); the map can miss a sign (the camera changes, so it wins). A source dropping out (0) or coming back
+    with the same value is not a change, except a camera reading after CAR_SIGN_GAP_S of no sign (a new sign that
+    happens to show the same number). Same-frame changes: the policy's preferred source wins."""
+    if self.limit_solutions[SpeedLimitSource.car] > 0.:
+      if self._car_blank_frames * DT_MDL >= CAR_SIGN_GAP_S:
+        self._seen[SpeedLimitSource.car] = 0.
+      self._car_blank_frames = 0
+    else:
+      self._car_blank_frames += 1
+    for s in reversed(preference):   # preferred source processed last so it wins ties
+      v = self.limit_solutions[s]
+      if v > 0. and abs(v - self._seen[s]) > 0.1:
+        self._seen[s] = v
+        self._latest = s
+    if self._latest in preference and self.limit_solutions[self._latest] > 0.:
+      return self._latest
+    for s in preference:
+      if self.limit_solutions[s] > 0.:
+        return s
     return SpeedLimitSource.none
 
   def _resolve_limit_sources(self, sm: messaging.SubMaster) -> tuple[float, float, custom.LongitudinalPlanSP.SpeedLimit.Source]:

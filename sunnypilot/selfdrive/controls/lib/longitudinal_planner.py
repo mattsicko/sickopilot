@@ -20,7 +20,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.dec.dec import DynamicExperimen
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_cruise_control import SmartCruiseControl
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist import SpeedLimitAssist
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver, gps_fix_ok
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.models.helpers import get_active_bundle
 
@@ -91,6 +91,12 @@ class LongitudinalPlannerSP:
         cloudlog.exception("curve_learned failed; using stock SCC-V")
         self.curve = None
     map_v, map_a = self.scc.map.output_v_target, self.scc.map.output_a_target
+    # LOCAL PATCH (sickopilot, 2026-12-07, Matt): stock SCC-Map reads the last SAVED GPS position with no fix check, so
+    # after a cold start it braked (to 29 mph, -1.3 m/s^2) for a bend at yesterday's parking spot on every engage while
+    # the car was on a straight road. Only use it with a live, accurate fix.
+    gps_svc = 'gpsLocationExternal' if 'gpsLocationExternal' in sm.data else 'gpsLocation'
+    if not gps_fix_ok(sm, gps_svc):
+      map_v, map_a = V_CRUISE_UNSET, a_ego
     if self.map_curve is not None:
       try:
         # highway: curve_learned (camera + learned limit) is in charge; the map / bend memory runs alongside with the

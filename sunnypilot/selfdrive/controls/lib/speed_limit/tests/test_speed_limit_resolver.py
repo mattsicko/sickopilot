@@ -11,9 +11,15 @@ import pytest
 from pytest_mock import MockerFixture
 
 from cereal import custom
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MAP_DATA_AGE
 
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver, ALL_SOURCES
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver, ALL_SOURCES, \
+  GPS_MAX_AGE_S, GPS_MAX_ACC_M
+import openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver as resolver_mod
+
+
+@pytest.fixture(autouse=True)
+def _no_gps_settle(monkeypatch):
+  monkeypatch.setattr(resolver_mod, "GPS_SETTLE_S", 0.)
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy
 
 SpeedLimitSource = custom.LongitudinalPlanSP.SpeedLimit.Source
@@ -27,7 +33,7 @@ def create_mock(properties, mocker: MockerFixture):
 
 
 def setup_sm_mock(mocker: MockerFixture):
-  cruise_speed_limit = random.uniform(0, 120)
+  cruise_speed_limit = random.uniform(10, 120)  # above the school-zone filter (<= 20.5 mph ignored)
   live_map_data_limit = random.uniform(0, 120)
 
   car_state = create_mock({
@@ -46,7 +52,9 @@ def setup_sm_mock(mocker: MockerFixture):
     'speedLimitAheadDistance': 0.,
   }, mocker)
   gps_data = create_mock({
-    'unixTimestampMillis': time.monotonic() * 1e3,
+    'unixTimestampMillis': time.time() * 1e3,
+    'hasFix': True,
+    'horizontalAccuracy': 5.0,
   }, mocker)
   sm_mock = mocker.MagicMock()
   sm_mock.__getitem__.side_effect = lambda key: {
@@ -55,6 +63,7 @@ def setup_sm_mock(mocker: MockerFixture):
     'carStateSP': car_state_sp,
     'gpsLocation': gps_data,
   }[key]
+  sm_mock.logMonoTime = {'gpsLocation': int(time.monotonic() * 1e9)}
   return sm_mock
 
 
@@ -137,8 +146,76 @@ class TestSpeedLimitResolverValidation:
   def test_old_map_data_ignored(self, resolver_class, policy, mocker: MockerFixture):
     resolver = resolver_class()
     resolver.policy = policy
-    sm_mock = mocker.MagicMock()
-    sm_mock['gpsLocation'].unixTimestampMillis = (time.monotonic() - 2 * LIMIT_MAX_MAP_DATA_AGE) * 1e3
+    sm_mock = setup_sm_mock(mocker)
+    sm_mock.logMonoTime = {'gpsLocation': int((time.monotonic() - 2 * GPS_MAX_AGE_S) * 1e9)}
     resolver._get_from_map_data(sm_mock)
     assert resolver.limit_solutions[SpeedLimitSource.map] == 0.
     assert resolver.distance_solutions[SpeedLimitSource.map] == 0.
+
+  @pytest.mark.parametrize("fix, acc", [(False, 5.0), (True, GPS_MAX_ACC_M + 1)])
+  def test_map_ignored_without_good_fix(self, resolver_class, fix, acc, mocker: MockerFixture):
+    resolver = resolver_class()
+    resolver.policy = Policy.map_data_priority
+    sm_mock = setup_sm_mock(mocker)
+    sm_mock['gpsLocation'].hasFix = fix
+    sm_mock['gpsLocation'].horizontalAccuracy = acc
+    sm_mock['carStateSP'].speedLimit = 15.6   # 35 mph
+    resolver.update(20., sm_mock)
+    assert resolver.limit_solutions[SpeedLimitSource.map] == 0.
+    assert resolver.source == SpeedLimitSource.car
+    assert resolver.speed_limit == 15.6
+
+
+@pytest.mark.parametrize("policy", [Policy.map_data_priority, Policy.car_state_priority])
+def test_newest_change_wins(policy, mocker: MockerFixture):
+  resolver = SpeedLimitResolver()
+  resolver.policy = policy
+  sm = setup_sm_mock(mocker)
+  car, mp = sm['carStateSP'], sm['liveMapDataSP']
+
+  def step(car_v, map_v):
+    car.speedLimit, mp.speedLimit = car_v, map_v
+    sm.logMonoTime = {'gpsLocation': int(time.monotonic() * 1e9)}
+    resolver.update(20., sm)
+    return round(resolver.speed_limit, 1), resolver.source
+
+  # both new on the first frame: the policy's preferred source
+  pref = SpeedLimitSource.map if policy == Policy.map_data_priority else SpeedLimitSource.car
+  assert step(24.6, 20.1)[1] == pref
+  # camera holds the old road's 55 after a turn, map changes to 35: map wins
+  assert step(24.6, 15.6) == (15.6, SpeedLimitSource.map)
+  # camera reads a new sign (40): camera wins, map unchanged
+  assert step(17.9, 15.6) == (17.9, SpeedLimitSource.car)
+  # map drops out and comes back with the same value: not a change, camera stays
+  assert step(17.9, 0.) == (17.9, SpeedLimitSource.car)
+  assert step(17.9, 15.6) == (17.9, SpeedLimitSource.car)
+  # camera loses its sign: fall back to the map; it blinks back with the same 40 and it was newest: camera again
+  assert step(0., 15.6) == (15.6, SpeedLimitSource.map)
+  assert step(17.9, 15.6) == (17.9, SpeedLimitSource.car)
+  # map changes to 30 (turned onto a new road): map
+  assert step(17.9, 13.4) == (13.4, SpeedLimitSource.map)
+  # camera blinks out briefly and shows the same 40 again: not a change, map stays
+  assert step(0., 13.4) == (13.4, SpeedLimitSource.map)
+  assert step(17.9, 13.4) == (13.4, SpeedLimitSource.map)
+  # camera blank for > 3 s, then a sign with the same number: a new sign, camera wins
+  for _ in range(70):
+    step(0., 13.4)
+  assert step(17.9, 13.4) == (17.9, SpeedLimitSource.car)
+  # map changes to 45: map
+  assert step(17.9, 20.1) == (20.1, SpeedLimitSource.map)
+
+
+def test_map_waits_for_steady_fix(mocker: MockerFixture, monkeypatch):
+  monkeypatch.setattr(resolver_mod, "GPS_SETTLE_S", 5.)
+  resolver = SpeedLimitResolver()
+  resolver.policy = Policy.map_data_priority
+  sm = setup_sm_mock(mocker)
+  sm['carStateSP'].speedLimit = 15.6
+  sm['liveMapDataSP'].speedLimit = 24.6
+  for i in range(110):   # 5.5 s at 20 Hz
+    sm.logMonoTime = {'gpsLocation': int(time.monotonic() * 1e9)}
+    resolver.update(20., sm)
+    if i < 95:
+      assert resolver.source == SpeedLimitSource.car
+  assert resolver.source == SpeedLimitSource.map
+
