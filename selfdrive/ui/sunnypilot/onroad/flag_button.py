@@ -41,7 +41,24 @@ class FlagButton(Widget):
     self._last_tap = 0.0
     self._flash_until = 0.0
     self._route = None
+    self._route_check = 0.0
     self.count = 0
+
+  def _current_route(self):
+    try:
+      r = self._params.get("CurrentRoute")
+      return (r.decode() if isinstance(r, bytes) else str(r)) if r else None
+    except Exception:
+      return None
+
+  def _check_new_drive(self, now: float) -> None:
+    """once a second: a new drive name means the badge starts over (it used to wait for the first tap of the drive)"""
+    if now - self._route_check < 1.0:
+      return
+    self._route_check = now
+    route = self._current_route()
+    if route and route != self._route:
+      self._route, self.count = route, 0
 
   def place(self, content: rl.Rectangle, border: float) -> None:
     """bottom right corner, same inset as the driver-monitoring icon on the left"""
@@ -56,11 +73,7 @@ class FlagButton(Widget):
     self._last_tap = now
     self._flash_until = now + FLASH_S
     # current drive: read every tap - the screen app stays up across drives, so a cached name would be the first drive's
-    try:
-      r = self._params.get("CurrentRoute")
-      route = (r.decode() if isinstance(r, bytes) else str(r)) if r else None
-    except Exception:
-      route = None
+    route = self._current_route()
     if route != self._route:   # new drive: the count starts over
       self._route, self.count = route, 0
     self.count += 1
@@ -92,6 +105,7 @@ class FlagButton(Widget):
       rl.draw_triangle(c, rl.Vector2(x1, y1), rl.Vector2(x2, y2), col)   # either winding order
 
   def _render(self, rect: rl.Rectangle) -> None:
+    self._check_new_drive(time.monotonic())
     cx = int(self._rect.x + BTN_SIZE / 2)
     cy = int(self._rect.y + BTN_SIZE / 2)
     flashing = time.monotonic() < self._flash_until
