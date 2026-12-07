@@ -8,9 +8,10 @@ How it drives:
   - limit known (car sign camera and/or offline map, per Speed Limit Source): target = table[limit]; limits between
     table steps are interpolated. Your MAX (the car's set speed) is still the ceiling - set it high.
   - no limit known: nothing changes (MAX as usual).
-  - a new limit must be seen steadily for 2 s before the target changes (one wrong sign / map glitch can't yank speed).
-  - slowing for a lower limit is gentle: the target handed to the planner is never more than ~1 m/s below the
-    current speed, so it eases down instead of braking for the whole difference at once.
+  - a new limit takes effect after 0.25 s (filters one-frame sign/map flicker). It was 2 s until 2026-12-06: Matt
+    noticed the car waited a few seconds after every limit change before speeding up or slowing down.
+  - slowing for a lower limit is smooth: the target handed to the planner is never more than 2 m/s below the
+    current speed (~-0.6 m/s^2 braking; was 1 m/s = ~-0.34, half as fast to shed speed).
   - the gas pedal overrides as usual.
 Writes the active target (mph) to /dev/shm/sp_limit_speed for the driving screen ("" when not active).
 """
@@ -25,8 +26,8 @@ TABLE_FILE = os.path.join(FLAG_DIR, "speed_table.json")
 STATE_FILE = os.getenv("SP_LIMIT_SPEED_FILE", "/dev/shm/sp_limit_speed")
 LIMITS_MPH = (15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80)
 MPH = 0.44704
-SETTLE_S = 2.0
-DOWN_STEP_MS = 1.0
+SETTLE_S = 0.25
+DOWN_STEP_MS = 2.0
 V_CRUISE_UNSET = 255.0
 
 

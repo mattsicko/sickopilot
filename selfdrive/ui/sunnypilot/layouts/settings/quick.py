@@ -169,7 +169,7 @@ CATALOG = [
     dict(kind="flag", key="limit_speed", title="Drive at My Speed for Each Limit", onroad=True, needs_long=True,
          desc="When a speed limit is known (car's sign camera and/or map, see Speed Limit Source), cruise drives at the "
               "speed you choose below for that limit. Your MAX is still the ceiling, so set it high. No limit known = MAX "
-              "as usual. A new limit must be seen for 2 s first; slowing down for a lower limit is gentle. "
+              "as usual. Reacts as soon as the limit changes; slowing down for a lower limit is smooth. "
               "Best with Speed Limit Mode set to Info."),
     *[dict(kind="limittable", key="limit_speed", limit=lim, title=f"{lim} mph limit: drive at", onroad=True, requires="limit_speed",
            desc=f"Speed to drive when the posted limit is {lim} mph.") for lim in (_ls.LIMITS_MPH if _ls else ())],
