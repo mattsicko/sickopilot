@@ -1,11 +1,11 @@
 """
 LOCAL PATCH (sickopilot, 2026-12-04): driving-screen indicator of where curve speed knowledge comes from.
 
-Reads /dev/shm/sp_road_source (written by the planner's map_curve controller, see map_curve.publish_source):
+Reads /dev/shm/sp_road_source (written by the planner's map_curve controller, see map_curve.publish_source), shown
+whether cruise is engaged or not (2026-12-08, Matt: just "am I on a recorded road or on map data"):
   recorded -> green  "RECORDED ROAD"  (bends learned from your own drives)
-  map      -> blue   "MAP"            (OpenStreetMap road lines + camera)
-  camera   -> grey   "CAMERA"         (no road match / junction ahead: standard camera curve control)
-  off / missing / highway -> hidden
+  map      -> blue   "MAP"            (OpenStreetMap road lines only)
+  off / missing (no GPS fix, no road match, feature off) -> hidden
 Drawn as a small pill under the MAX speed box.
 """
 import os
@@ -20,7 +20,6 @@ SOURCE_FILE = os.getenv("SP_ROAD_SOURCE_FILE", "/dev/shm/sp_road_source")
 STYLE = {
   "recorded": ("RECORDED ROAD", rl.Color(40, 190, 95, 255)),
   "map": ("MAP", rl.Color(60, 140, 255, 255)),
-  "camera": ("CAMERA", rl.Color(150, 150, 150, 255)),
 }
 FONT = 40
 H = 58

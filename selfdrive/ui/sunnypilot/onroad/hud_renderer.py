@@ -113,7 +113,7 @@ class HudRendererSP(HudRenderer):
     by = rect.y + 45 + 204 + 22
     if self._speed_limit and getattr(self._speed_limit, "tag_visible", False):
       by = rect.y + 45 + 204 + 12 + 52 + 16      # below the speed limit sign's DRIVING tag
-    if self._road_source and self._road_source.source in ("recorded", "map", "camera"):
+    if self._road_source and self._road_source.source in ("recorded", "map"):
       y_src = by
       self._safe("road_source", lambda: self._road_source.render(rect, y_src))
       by += 58 + 14
