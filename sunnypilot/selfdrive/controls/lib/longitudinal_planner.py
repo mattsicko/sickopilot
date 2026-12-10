@@ -28,6 +28,10 @@ DecState = custom.LongitudinalPlanSP.DynamicExperimentalControl.DynamicExperimen
 LongitudinalPlanSource = custom.LongitudinalPlanSP.LongitudinalPlanSource
 
 
+LEAD_SEED_MIN_M = 50.0   # m  } car ahead within max(these): curve/limit targets can't seed a softer MPC start
+LEAD_SEED_T = 4.0        # s  }
+
+
 class LongitudinalPlannerSP:
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP, mpc):
     self.events_sp = EventsSP()
@@ -165,6 +169,15 @@ class LongitudinalPlannerSP:
 
     self.source = min(targets, key=lambda k: targets[k][0])
     self.output_v_target, self.output_a_target = targets[self.source]
+    # LOCAL PATCH (sickopilot, 2026-12-10, Matt: jerky following, "systems fighting" over the gap): the chosen target's
+    # acceleration replaces the MPC's starting acceleration every cycle. Curve speed (map_curve holding / speeding up
+    # after a bend) kept seeding 0..+0.6 while a car was close ahead, so the MPC's braking for it was diluted (replay of
+    # drive d0: about 0 at a 20 m gap at 40 mph where stock asks -0.25) and the two reset each other. With a car within
+    # following range a target may only seed MORE braking than the MPC's own state, never less.
+    lead = sm['radarState'].leadOne
+    v_now = sm['carState'].vEgo
+    if lead.status and lead.dRel < max(LEAD_SEED_MIN_M, LEAD_SEED_T * v_now) and self.output_a_target > a_ego:
+      self.output_a_target = a_ego
     return self.output_v_target, self.output_a_target
 
   def _map_curve_log(self, v_ego):
