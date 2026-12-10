@@ -132,9 +132,9 @@ CATALOG = [
     dict(kind="enum", key="LongitudinalPersonality", title="Driving Personality", onroad=True, needs_long=True,
          buttons=["Aggressive", "Standard", "Relaxed"], desc="Following distance / acceleration style."),
     dict(kind="flag", key="smooth_lead_off", invert=True, title="Matt's Smooth Braking Tune", onroad=True, needs_long=True,
-         desc="When you catch up to a slower car, start easing off early and gently, then firm up as the gap closes, "
-              "arriving at your normal following distance. Cut-ins, fast closing and a car braking hard ahead still get "
-              "full stock braking immediately. Off = stock behaviour."),
+         desc="When you catch up to a car or one cuts in, plan the gentlest way to your normal following distance: hold "
+              "speed, then coast; brake gently only if coasting isn't enough. A faster car cutting in gets no braking. "
+              "Very close, fast closing or a car braking hard ahead still get full stock braking. Off = stock behaviour."),
     dict(kind="bool", key="ExperimentalMode", title="Experimental Mode", onroad=True, needs_long=True, confirm=True,
          desc="End-to-end longitudinal: the model controls speed (slows for turns, stops at lights). Alpha quality; mistakes should be expected."),
     dict(kind="bool", key="DynamicExperimentalControl", title="Dynamic Experimental Control (DEC)",

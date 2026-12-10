@@ -67,7 +67,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.prev_accel_clip = [ACCEL_MIN, ACCEL_MAX]
     try:  # LOCAL PATCH (sickopilot): smooth approach to a slower car ahead
-      from openpilot.sunnypilot.selfdrive.controls.lib.lead_approach import LeadApproach
+      from openpilot.sunnypilot.selfdrive.controls.lib.lead_coast import LeadApproach   # v2 (2026-12-10): coast first
       self._lead_approach = LeadApproach(DT_MDL)
     except Exception:
       self._lead_approach = None
@@ -201,8 +201,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
           self._lead_flag_t = now
           self._lead_on = not os.path.exists(os.path.join(os.getenv("SP_FLAG_DIR", "/data/panda_fw"), "smooth_lead_off"))
         if self._lead_on:
+          a_coast = float(np.clip(accel_coast, -0.6, -0.15)) if accel_coast < 0 else -0.35   # lift-off decel incl. slope
           output_a_target = self._lead_approach.update(output_a_target, v_ego, sm['radarState'].leadOne,
-                                                       get_T_FOLLOW(sm['selfdriveState'].personality))
+                                                       get_T_FOLLOW(sm['selfdriveState'].personality), a_coast=a_coast)
           if self._lead_approach.active:   # keep the MPC planning from where the car really is
             self.v_desired_filter.x = v_ego
             self.a_desired = float(output_a_target)
