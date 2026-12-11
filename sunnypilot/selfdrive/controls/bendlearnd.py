@@ -9,6 +9,9 @@ Runs only while parked (manager: only_offroad, so it is stopped the moment the c
      swap it in atomically: MEM_PATH (roads ahead reads it within 30 s), previous copy kept as MEM_PATH.prev.
      A new memory with fewer cells than the current one is set aside (.rejected) instead: drives only ever add road.
   3. SYNC_DIR/lane_mi + SYNC_DIR/learned for the home screen "Last Drive" card.
+  4. (2026-12-11) steering + lane analysis of each finished drive (steer_learn): bends where steering ran out (full
+     torque or running wide) -> STEER_LIMITS (map_curve plans them with that bend's cornering limit), lane-keeping
+     report -> SYNC_DIR/lane.json.
 Tracks from before this existed were copied over once from simlab (TRACK_DIR/<route>--<segment>.npz).
 """
 import glob
@@ -22,9 +25,12 @@ import numpy as np
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.selfdrive.controls.lib import bendmem_core as core
-from openpilot.sunnypilot.selfdrive.controls.lib.track_recorder import TRACK_DIR, LIVE_DIR, read_live
+from openpilot.sunnypilot.selfdrive.controls.lib.track_recorder import TRACK_DIR, LIVE_DIR, read_live, read_steer
+from openpilot.sunnypilot.selfdrive.controls.lib import steer_learn
 
 MEM_PATH = os.getenv("BENDMEM_DB", "/data/nav/bendmem.sqlite")
+STEER_EVENTS = os.getenv("SP_STEER_EVENTS", "/data/nav/steer_events.json")
+STEER_LIMITS = os.getenv("SP_STEER_LIMITS", "/data/nav/steer_limits.json")
 SYNC_DIR = os.getenv("SP_SYNC_DIR", "/data/sp_sync")
 DONE_DIR = os.path.join(TRACK_DIR, "done")
 CHECK_S = 60.0
@@ -56,6 +62,16 @@ def convert_finished():
     if now - max(os.path.getmtime(f) for f in files) < SETTLE_S:
       continue
     gps, ctl, gyro = read_live(route)
+    try:   # steering / lane analysis: never blocks the bend memory
+      steer = read_steer(route)
+      if len(steer):
+        store = steer_learn.Store(STEER_EVENTS, STEER_LIMITS, os.path.join(SYNC_DIR, "lane.json"))
+        ev, cl, rep = store.add_drive(route, steer, gps)
+        limits = store.save()
+        cloudlog.info(f"bendlearnd: steering {route}: {len(ev)} events, {len(cl)} clear passes, {len(limits)} bends limited, "
+                      f"lane {rep}")
+    except Exception:
+      cloudlog.exception("bendlearnd: steering analysis failed")
     tr = core.make_track(gps, ctl, gyro)
     if tr is not None:
       out = os.path.join(TRACK_DIR, f"{route}--live.npz")

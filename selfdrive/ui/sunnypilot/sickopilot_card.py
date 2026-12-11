@@ -8,6 +8,8 @@ LOCAL PATCH (sickopilot, 2026-12-04): right-hand home-screen card (replaces the 
                    /data/sp_sync/flags_home (written by sdr's commasync): how many of all flags reached home
   Fuel             /data/fuelscan/fuel_state.json (fuel_meter in card, 2026-12-06): tank % at the end of the last
                    drive (ECU reading at start - fuel burned), gallons, range, this tank's MPG (since the last fill-up)
+  Lane keeping     /data/sp_sync/lane.json (bendlearnd steer_learn, 2026-12-11): last drive's typical / worst distance
+                   from the lane centre while steering itself, bends where steering ran out (learned speed limits)
   Storage          free space on /data
 Files are re-read every 5 s.
 """
@@ -44,6 +46,7 @@ class SickopilotCard(Widget):
     self.flags_home = None
     self.free_gb = None
     self.fuel = None
+    self.lane = None
 
   def _refresh(self):
     now = time.monotonic()
@@ -69,6 +72,11 @@ class SickopilotCard(Widget):
         self.fuel = json.load(f)
     except (OSError, ValueError):
       self.fuel = None
+    try:
+      with open(os.path.join(SYNC_DIR, "lane.json")) as f:
+        self.lane = json.load(f)
+    except (OSError, ValueError):
+      self.lane = None
     try:
       st = os.statvfs(DATA_DIR)
       self.free_gb = st.f_bavail * st.f_frsize / 1e9
@@ -130,10 +138,17 @@ class SickopilotCard(Widget):
         det, col = "sent home when parked at home", YELLOW
     else:
       val, col, det = "none last drive", rl.WHITE, "tap the flag while driving"
-    self._section(x, top + 2 * step, w, "Flagged moments", val, col, det)
+    if self.free_gb is not None:   # storage folded in here (2026-12-11, Lane keeping took its section)
+      det += f", {self.free_gb:.0f} GB free"
+    self._section(x, top + 3 * step, w, "Flagged moments", val, col, det)
 
-    # storage
-    if self.free_gb is not None:
-      col = GREEN if self.free_gb > 10 else (YELLOW if self.free_gb > 3 else RED)
-      self._section(x, top + 3 * step, w, "Storage", f"{self.free_gb:.0f} GB free", col,
-                    "5 newest flagged moments protected")
+    # lane keeping (steer_learn after every drive)
+    la = (self.lane or {}).get("last")
+    if la:
+      val = f"{la['typical_cm']} cm typical, {la['worst_cm']} worst"
+      col = GREEN if la["worst_cm"] <= 40 else (YELLOW if la["worst_cm"] <= 60 else RED)
+      nb = (self.lane or {}).get("bends_limited", 0)
+      det = f"{nb} bend{'s' if nb != 1 else ''} slowed for steering" if nb else "no bends slowed for steering"
+    else:
+      val, col, det = "after the next drive", rl.WHITE, "how well it stays centred"
+    self._section(x, top + 2 * step, w, "Lane keeping", val, col, det)

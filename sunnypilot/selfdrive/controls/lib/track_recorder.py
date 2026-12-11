@@ -6,7 +6,9 @@ Appends to TRACK_DIR/live/<route>.{gps,ctl,gyro}.bin (float64 rows, flushed ever
   gps:  t, lat, lon, bearing_deg, speed, horizontal_accuracy   (fixes only)
   ctl:  t, |controlsState.curvature|, vEgo, steeringPressed    (10 Hz)
   gyro: t, livePose yaw rate                                   (10 Hz)
-t = logMonoTime in seconds (one clock for all three).
+  steer (2026-12-11, steer_learn): t, |torque output|, saturated, |desired lat accel|, |actual lat accel|, latActive,
+         steeringPressed, lane offset (car right of lane centre +, m), lane width, min lane-line prob, yaw rate, vEgo (10 Hz)
+t = logMonoTime in seconds (one clock for all of them).
 """
 import os
 import time
@@ -26,7 +28,8 @@ class TrackRecorder:
     self.params = params
     self.route = None
     self.started = time.time()
-    self.buf = {"gps": [], "ctl": [], "gyro": []}
+    self.buf = {"gps": [], "ctl": [], "gyro": [], "steer": []}
+    self._lane = (0.0, 0.0, 0.0)
     self._last_ctl = 0.0
     self._last_gyro = 0.0
     self._last_flush = time.monotonic()
@@ -57,12 +60,23 @@ class TrackRecorder:
       if t - self._last_gyro >= CTL_DT:
         self._last_gyro = t
         self.buf["gyro"].append((t, sm['livePose'].angularVelocityDevice.z))
+    if sm.updated['modelV2']:
+      md = sm['modelV2']
+      if len(md.laneLines) >= 3 and len(md.laneLines[1].y) and len(md.laneLines[2].y):
+        yl, yr = md.laneLines[1].y[0], md.laneLines[2].y[0]
+        self._lane = (-(yl + yr) / 2.0, yr - yl, min(md.laneLineProbs[1], md.laneLineProbs[2]))
     if sm.updated['controlsState']:
       t = sm.logMonoTime['controlsState'] * 1e-9
       if t - self._last_ctl >= CTL_DT:
         self._last_ctl = t
         cs = sm['carState']
         self.buf["ctl"].append((t, abs(sm['controlsState'].curvature), cs.vEgo, float(cs.steeringPressed)))
+        lcs = sm['controlsState'].lateralControlState
+        if lcs.which() == 'torqueState':
+          ts = lcs.torqueState
+          self.buf["steer"].append((t, abs(ts.output), float(ts.saturated), abs(ts.desiredLateralAccel), abs(ts.actualLateralAccel),
+                                    float(sm['carControl'].latActive), float(cs.steeringPressed), *self._lane,
+                                    sm['livePose'].angularVelocityDevice.z, cs.vEgo))
     now = time.monotonic()
     if now - self._last_flush > FLUSH_S:
       self._last_flush = now
@@ -77,6 +91,14 @@ class TrackRecorder:
         with open(os.path.join(LIVE_DIR, f"{route}.{kind}.bin"), "ab") as f:
           f.write(np.asarray(rows, dtype="<f8").tobytes())
         self.buf[kind] = []
+
+
+def read_steer(route, live_dir=LIVE_DIR):
+  """steer rows of one drive (see header), sorted; empty array if none"""
+  p = os.path.join(live_dir, f"{route}.steer.bin")
+  a = np.fromfile(p, dtype="<f8") if os.path.exists(p) else np.zeros(0)
+  a = a[:len(a) // 12 * 12].reshape(-1, 12)
+  return a[np.argsort(a[:, 0], kind="stable")] if len(a) else a
 
 
 def read_live(route, live_dir=LIVE_DIR):

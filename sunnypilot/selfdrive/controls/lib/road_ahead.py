@@ -12,6 +12,7 @@ import math
 import os
 import sqlite3
 import struct
+import time
 import zlib
 from collections import OrderedDict
 
@@ -66,6 +67,57 @@ class _Tiles:
     for i in range(i0, i1 + 1):
       for j in range(j0, j1 + 1):
         out.extend(self.tile((i << 16) | j))
+    return out
+
+
+STEER_LIMITS = os.getenv("SP_STEER_LIMITS", "/data/nav/steer_limits.json")
+
+
+class SteerLimits:
+  """LOCAL PATCH (2026-12-11): bends where steering ran out (steer_learn, written by bendlearnd after each drive):
+  per-bend cornering limit (m/s^2). lookup() -> limit at each path point (inf where none). Reloads on file change."""
+  RADIUS_M = 30.0
+  HDG_DEG = 35.0
+  RELOAD_S = 30.0
+
+  def __init__(self, path=STEER_LIMITS):
+    self.path = path
+    self._mtime = None
+    self._checked = -1e9
+    self.items = np.zeros((0, 4))   # lat, lon, hdg, limit
+
+  def maybe_reload(self, now):
+    if now - self._checked < self.RELOAD_S:
+      return
+    self._checked = now
+    try:
+      mt = os.path.getmtime(self.path)
+    except OSError:
+      self.items, self._mtime = np.zeros((0, 4)), None
+      return
+    if mt != self._mtime:
+      try:
+        import json
+        with open(self.path) as f:
+          lim = json.load(f).get("limits", [])
+        self.items = np.array([(c["lat"], c["lon"], c["hdg"], c["limit"]) for c in lim], dtype=float).reshape(-1, 4)
+        self._mtime = mt
+      except Exception:
+        pass
+
+  def lookup(self, lats, lons, bearings_deg):
+    out = np.full(len(lats), np.inf)
+    if not len(self.items) or not len(lats):
+      return out
+    clat = math.cos(math.radians(float(lats[0])))
+    for la, lo, hd, lim in self.items:
+      d = np.hypot((lats - la) * M_LAT, (lons - lo) * M_LON * clat)
+      near = d <= self.RADIUS_M
+      if not near.any():
+        continue
+      hdiff = np.abs((bearings_deg - hd + 180.0) % 360.0 - 180.0)
+      sel = near & (hdiff <= self.HDG_DEG)
+      out[sel] = np.minimum(out[sel], lim)
     return out
 
 
@@ -164,6 +216,8 @@ class RoadAhead:
     self.k_extra: dict = {}       # smoothing width -> curvature array for the last update
     self.ended_at_junction = False
     self.memory = BendMemory()
+    self.steer_limits = SteerLimits()
+    self.a_steer = None           # learned cornering limit along the path (inf = none) for the last update
     self.k_mem = None             # remembered |curvature| along the path (NaN = never driven) for the last update
     self.n_mem = None
     self.available = self.tiles.db is not None
@@ -322,11 +376,14 @@ class RoadAhead:
     # remembered bends along the path (from your own drives)
     self.k_mem = None
     self.n_mem = None             # number of separate drives behind each k_mem reading
+    clat = math.cos(math.radians(lat0))
+    plat = lat0 + py / M_LAT
+    plon = lon0 + px / (M_LON * clat)
+    brg = np.degrees(np.arctan2(np.gradient(px), np.gradient(py))) % 360.0
     if self.memory.available:
-      clat = math.cos(math.radians(lat0))
-      plat = lat0 + py / M_LAT
-      plon = lon0 + px / (M_LON * clat)
-      brg = np.degrees(np.arctan2(np.gradient(px), np.gradient(py))) % 360.0
       self.k_mem, self.n_mem = self.memory.lookup(plat, plon, brg, with_passes=True)
+    # bends where steering ran out before: their own cornering limit (inf elsewhere)
+    self.steer_limits.maybe_reload(time.monotonic())
+    self.a_steer = self.steer_limits.lookup(plat, plon, brg)
     self.matched = True
     return s, k

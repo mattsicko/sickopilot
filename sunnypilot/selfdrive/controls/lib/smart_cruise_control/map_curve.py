@@ -245,7 +245,9 @@ class MapCurve:
       k_sharp = np.where(mem, np.nan_to_num(ra.k_mem) * MEM_SHARP, k_sharp)
       k_gentle = np.where(mem, np.nan_to_num(ra.k_mem) / MEM_GENTLE, k_gentle)
     return (odo_fix, s, k_sharp, k_gentle, float(s[-1]), ra.ended_at_junction, ra.snap_dist, t_fix, mem, mem_sure, k_dir,
-            bool(ra.road_class in (0, 1)), short & ~mem)
+            bool(ra.road_class in (0, 1)), short & ~mem,
+            np.asarray(ra.a_steer, dtype=float) if getattr(ra, "a_steer", None) is not None and len(ra.a_steer) == len(s)
+            else np.full(len(s), np.inf))
 
   def _worker(self):
     while True:
@@ -315,11 +317,13 @@ class MapCurve:
         pass
 
   @staticmethod
-  def _plan(k_sharp, k_gentle, mem, hwy, v_ego, short=None):
+  def _plan(k_sharp, k_gentle, mem, hwy, v_ego, short=None, a_steer=None):
     """per point: (v_sharp, v_gentle, v_allow, cap_pts, v2_pts). v2_pts = map-only back-road points planned the
     calibrated way (MAP_V2); elsewhere the earlier rules."""
     v2 = (~mem) & (not hwy) & bool(MAP_V2)
     cap_pts = np.where(mem, np.inf, np.where(v2, MAP_ONLY_CAP_V2, MAP_ONLY_CAP))
+    if a_steer is not None:   # LOCAL PATCH (2026-12-11): bends where steering ran out before -> their learned limit
+      cap_pts = np.minimum(cap_pts, a_steer)
     v_sharp = curve_speed(k_sharp, 0.0, cap_pts)
     v_gentle = curve_speed(k_gentle, 0.0, cap_pts)
     v_allow = np.minimum(0.5 * (v_sharp + v_gentle), v_sharp + DV_FIX)
@@ -372,7 +376,8 @@ class MapCurve:
         d, k_sharp, k_gentle, mem, k_dir = np.maximum(d[sel], 0.0), k_sharp[sel], k_gentle[sel], mem[sel], k_dir[sel]
         hwy = bool(road[11]) if len(road) > 11 else False
         short = road[12][sel] if len(road) > 12 else None
-        v_sharp, v_gentle, v_allow, cap_pts, v2 = self._plan(k_sharp, k_gentle, mem, hwy, v_ego, short)
+        a_st = road[13][sel] if len(road) > 13 else None
+        v_sharp, v_gentle, v_allow, cap_pts, v2 = self._plan(k_sharp, k_gentle, mem, hwy, v_ego, short, a_st)
         near = (d < v_ego * NEAR_T) | (v2 & (d < v_ego * MAP_CAM_T))
         if near.any() and len(cam_d):
           kc = np.interp(d[near], cam_d, cam_k) * np.where(v2[near], self._cam_scale(d[near] / max(v_ego, 1.0)), 1.0)
@@ -438,6 +443,7 @@ class MapCurve:
     d = s - shift
     sel = d > -5.0
     short = road[12][sel] if len(road) > 12 else None
+    a_st = road[13][sel] if len(road) > 13 else None
     d, k_sharp, k_gentle, mem, mem_sure = np.maximum(d[sel], 0.0), k_sharp[sel], k_gentle[sel], mem[sel], mem_sure[sel]
     near_mem = d <= max(100.0, v_ego * 5.0)
     self.recorded = bool(near_mem.any() and np.mean(mem[near_mem]) >= 0.8)
@@ -479,9 +485,11 @@ class MapCurve:
       return np.where(cam_trust[sel] & (cam_t[sel] > NEAR_T), fair, cautious)
 
     # per-point allowed speed from the range
-    v_sharp, v_gentle, v_allow, cap_pts, v2 = self._plan(k_sharp, k_gentle, mem, hwy, v_ego, short)
+    v_sharp, v_gentle, v_allow, cap_pts, v2 = self._plan(k_sharp, k_gentle, mem, hwy, v_ego, short, a_st)
     cap_now = np.inf if (self.recorded_sure and not CAM_CAP_ALWAYS) else \
       (MAP_ONLY_CAP_V2 - (A_CAM - A_MAP) if (MAP_V2 and not hwy) else MAP_ONLY_CAP)
+    if a_st is not None and np.isfinite(a_st[d <= 15.0]).any():   # in a bend where steering ran out before
+      cap_now = min(cap_now, float(np.min(a_st[d <= 15.0])))
     # LOCAL PATCH (2026-12-05, drive bb flag 1, Rt 66 / Averill Park Rd R128): on recorded road the bend is measured;
     # plan the approach for its sharp speed (what the camera check asks for 1.5-4 s out) instead of the sharp/gentle
     # average + DV_FIX, which left a few mph for a late, firmer step at turn-in.
