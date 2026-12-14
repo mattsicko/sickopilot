@@ -107,6 +107,21 @@ CAM_MEM_TRUST = float(os.getenv("MC_CAM_MEM_TRUST", "1.5"))
 # bends with 3+ passes agree within ~5% (Best Road: R160/161/163, R112/118/123, R184/185/188).
 # Passes = separate drives within ~5-7 m (bendmem_build.py from 2026-12-04; older memories count per cell = fewer).
 CAM_MEM_MIN_PASSES = float(os.getenv("MC_CAM_MEM_MIN_PASSES", "3"))
+# LOCAL PATCH (2026-12-14, Matt: "turns already recorded from a previous drive ... no longer need to wait to drive a
+# curve three times"): ONE clean drive (GPS < 3 m, >= 27 mph; bendmem_core CLEAN_*) also makes a bend well-measured -
+# single clean readings are within -15..+16% (80%) of the multi-drive consensus. Bends with fewer than
+# CAM_MEM_MIN_PASSES drives keep a tighter camera check: the camera decides once it sees CAM_MEM_TRUST_FEW x the bend.
+ONE_CLEAN = os.getenv("MC_ONE_CLEAN", "1") == "1"
+CAM_MEM_TRUST_FEW = float(os.getenv("MC_CAM_MEM_TRUST_FEW", "1.25"))
+# LOCAL PATCH (2026-12-14, Matt: "the map is a general guideline ... as we approach the curve and it becomes visible to
+# the camera, update the planned speed live, smoothly"): on map-only bends the camera's (time-scaled) reading is blended
+# into the plan from CAM_BLEND_T s out, its share growing to all of it at MAP_CAM_T (was: map alone until MAP_CAM_T,
+# then the camera at once). The change in plan arrives gradually and earlier, so it needs gentler braking. 0 = off.
+CAM_BLEND_T = float(os.getenv("MC_CAM_BLEND_T", "4.0"))
+# ...but only to LOWER the plan: the far camera reads bends gentler than they are (median 0.93 at 3 s), and letting it
+# raise the plan made the car enter faster and then brake in the bend (county sims: in-bend braking < -1.2 89 -> 102).
+# Sharper than the map: slow sooner and gentler; gentler than the map: wait for the close-in reading (MAP_CAM_T).
+CAM_BLEND_DOWN = os.getenv("MC_CAM_BLEND_DOWN", "1") == "1"
 STAY_DECEL = 0.05                         # m/s^2: keep braking only while at least this much is still needed (2026-12-04)
 BRAKE_HORIZON_T = 8.0                     # s: bends farther than this + a PLAN_DECEL stop never ask for braking (2026-12-04)
 START_DECEL = 0.6                         # m/s^2 needed before we start acting (no long drawn-out slowdowns)
@@ -251,17 +266,22 @@ class MapCurve:
       short = np.zeros(len(s), dtype=bool)
     mem = np.zeros(len(s), dtype=bool)
     mem_sure = np.zeros(len(s), dtype=bool)   # measured on enough separate drives to outrank the camera
+    mem_trust = np.full(len(s), CAM_MEM_TRUST)   # camera decides beyond this x the recorded bend
     if ra.k_mem is not None and len(ra.k_mem) == len(s):
       mem = np.isfinite(ra.k_mem)
       n_mem = getattr(ra, "n_mem", None)
+      c_mem = getattr(ra, "c_mem", None)
       if n_mem is not None and len(n_mem) == len(s):
-        mem_sure = mem & (n_mem >= CAM_MEM_MIN_PASSES)
+        many = n_mem >= CAM_MEM_MIN_PASSES
+        clean = np.asarray(c_mem, dtype=bool) if (ONE_CLEAN and c_mem is not None and len(c_mem) == len(s)) else False
+        mem_sure = mem & (many | clean)
+        mem_trust = np.where(many, CAM_MEM_TRUST, CAM_MEM_TRUST_FEW)
       k_sharp = np.where(mem, np.nan_to_num(ra.k_mem) * MEM_SHARP, k_sharp)
       k_gentle = np.where(mem, np.nan_to_num(ra.k_mem) / MEM_GENTLE, k_gentle)
     return (odo_fix, s, k_sharp, k_gentle, float(s[-1]), ra.ended_at_junction, ra.snap_dist, t_fix, mem, mem_sure, k_dir,
             bool(ra.road_class in (0, 1)), short & ~mem,
             np.asarray(ra.a_steer, dtype=float) if getattr(ra, "a_steer", None) is not None and len(ra.a_steer) == len(s)
-            else np.full(len(s), np.inf))
+            else np.full(len(s), np.inf), mem_trust)
 
   def _worker(self):
     while True:
@@ -349,6 +369,23 @@ class MapCurve:
         v_allow = np.where(v2 & short, np.minimum(v_allow, v_sharp + DV_FIX), v_allow)
     return v_sharp, v_gentle, v_allow, cap_pts, v2
 
+  def _cam_blend(self, v_allow, v_gentle, cap_pts, v2, d, v_ego, cam_d, cam_k):
+    """map-only bends MAP_CAM_T..CAM_BLEND_T s ahead: blend the camera's speed into the plan, share 0 at CAM_BLEND_T
+    growing linearly to 1 at MAP_CAM_T (where the camera alone decides), never above the range's gentle end."""
+    if not (CAM_BLEND_T > MAP_CAM_T) or not len(cam_d) or not v2.any():
+      return v_allow
+    t = d / max(v_ego, 1.0)
+    bz = v2 & (t >= MAP_CAM_T) & (t < CAM_BLEND_T) & (d <= cam_d[-1])
+    if not bz.any():
+      return v_allow
+    kc = np.interp(d[bz], cam_d, cam_k) * self._cam_scale(t[bz])
+    vc = curve_speed(kc, 0.0, cap_pts[bz])
+    w = (CAM_BLEND_T - t[bz]) / (CAM_BLEND_T - MAP_CAM_T)
+    v_allow = v_allow.copy()
+    vb = (1.0 - w) * v_allow[bz] + w * vc
+    v_allow[bz] = np.minimum(v_allow[bz], vb) if CAM_BLEND_DOWN else np.minimum(v_gentle[bz], vb)
+    return v_allow
+
   @staticmethod
   def _cam_scale(t):
     """camera reads bends gentler the further out: scale its curvature up by time ahead (1.0 at 0 s, 1.1 at 2 s)"""
@@ -397,8 +434,10 @@ class MapCurve:
           kc = np.interp(d[near], cam_d, cam_k) * np.where(v2[near], self._cam_scale(d[near] / max(v_ego, 1.0)), 1.0)
           vc = curve_speed(kc, 0.0, cap_pts[near])
           ms = road[9][sel][near] if len(road) > 9 else np.zeros(int(near.sum()), dtype=bool)
-          vc = np.where(ms & (kc <= k_sharp[near] * CAM_MEM_TRUST), np.maximum(vc, v_sharp[near] * MEM_NEAR_FLOOR), vc)
+          tr = road[14][sel][near] if len(road) > 14 else CAM_MEM_TRUST
+          vc = np.where(ms & (kc <= k_sharp[near] * tr), np.maximum(vc, v_sharp[near] * MEM_NEAR_FLOOR), vc)
           v_allow[near] = np.minimum(v_gentle[near], vc)
+        v_allow = self._cam_blend(v_allow, v_gentle, cap_pts, v2, d, v_ego, cam_d, cam_k)
         i = int(np.argmin(v_allow))
         dr = int(np.sign(k_dir[i])) if abs(k_dir[i]) > 1 / 2000 else 0
         if dr == 0 and len(cam_d) and cks is not None and len(cks) == len(cam_d):   # map ~straight there: ask the camera
@@ -461,6 +500,7 @@ class MapCurve:
     sel = d > -5.0
     short = road[12][sel] if len(road) > 12 else None
     a_st = road[13][sel] if len(road) > 13 else None
+    m_tr = road[14][sel] if len(road) > 14 else np.full(int(sel.sum()), CAM_MEM_TRUST)
     d, k_sharp, k_gentle, mem, mem_sure = np.maximum(d[sel], 0.0), k_sharp[sel], k_gentle[sel], mem[sel], mem_sure[sel]
     near_mem = d <= max(100.0, v_ego * 5.0)
     self.recorded = bool(near_mem.any() and np.mean(mem[near_mem]) >= 0.8)
@@ -492,7 +532,7 @@ class MapCurve:
     if len(cam_k) and mem_sure.any():
       k_mem_cam = np.interp(cam_d, d, k_sharp)
       mem_cam = np.interp(cam_d, d, mem_sure.astype(float)) >= 0.99   # well-measured bends only (CAM_MEM_MIN_PASSES)
-      cam_trust = (cam_d <= d[-1]) & mem_cam & (cam_k <= k_mem_cam * CAM_MEM_TRUST)
+      cam_trust = (cam_d <= d[-1]) & mem_cam & (cam_k <= k_mem_cam * np.interp(cam_d, d, m_tr))
       # 1.5-4 s ahead: average with the memory (no anticipation boost); within 1.5 s the camera's own reading decides
       cam_k_b = np.where(cam_trust & (cam_t > NEAR_T), np.maximum(k_mem_cam, 0.5 * (k_mem_cam + cam_k)), cam_k)
 
@@ -517,9 +557,10 @@ class MapCurve:
       k_cam_at = np.interp(d[near], cam_d, cam_k_b) if len(cam_d) else np.zeros(near.sum())
       k_cam_at = k_cam_at * np.where(v2[near], self._cam_scale(d[near] / max(v_ego, 1.0)), 1.0)
       v_cam = curve_speed(k_cam_at, 0.0, cap_pts[near])
-      sure = mem_sure[near] & (k_cam_at <= k_sharp[near] * CAM_MEM_TRUST)   # well-known bend, camera roughly agrees
+      sure = mem_sure[near] & (k_cam_at <= k_sharp[near] * m_tr[near])   # well-known bend, camera roughly agrees
       v_cam = np.where(sure, np.maximum(v_cam, v_sharp[near] * MEM_NEAR_FLOOR), v_cam)
       v_allow[near] = np.minimum(v_gentle[near], v_cam)      # camera decides within (or below) the range
+    v_allow = self._cam_blend(v_allow, v_gentle, cap_pts, v2, d, v_ego, cam_d, cam_k)
     # camera's own near-range points (curves the map may lack) and the curvature being driven now
     cn = cam_t <= NEAR_T
     v_cam_pts = cam_speed(cn, cam_k_b[cn]) if cn.any() else np.array([V_CRUISE_UNSET])
