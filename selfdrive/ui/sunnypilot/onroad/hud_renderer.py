@@ -45,9 +45,9 @@ class HudRendererSP(HudRenderer):
     self._turn = _try(TurnSpeedChip)  # LOCAL PATCH (2026-12-04): planned speed for the turn ahead
     from openpilot.selfdrive.ui.sunnypilot.battery_voltage import BatteryVoltageChip
     self._battery = _try(lambda: BatteryVoltageChip(58, bg=rl.Color(0, 0, 0, 150), running=True))  # LOCAL PATCH
-    from openpilot.selfdrive.ui.sunnypilot.onroad.fuel_chip import FuelChip, LiveMpgChip
+    from openpilot.selfdrive.ui.sunnypilot.onroad.fuel_chip import FuelChip
     self._fuel = _try(lambda: FuelChip(58, bg=rl.Color(0, 0, 0, 150)))  # LOCAL PATCH (2026-12-06): tank %, range, tank mpg
-    self._live_mpg = _try(lambda: LiveMpgChip(58, bg=rl.Color(0, 0, 0, 150)))  # live mpg (last 5 s)
+    self._live_mpg = None   # live mpg chip removed from the driving screen (Matt, 2026-12-14)
     from openpilot.selfdrive.ui.sunnypilot.onroad.speed_limit_sign import SpeedLimitSign
     self._speed_limit = _try(SpeedLimitSign)  # LOCAL PATCH: posted speed limit next to MAX
     self._rocket_fuel = _try(RocketFuel)
@@ -55,7 +55,7 @@ class HudRendererSP(HudRenderer):
     self._broken: set[str] = set()
     # LOCAL PATCH (2026-12-04): GPS satellites under the experimental-mode button (search button removed - no navigation)
     from openpilot.selfdrive.ui.sunnypilot.gps_satellites import SatelliteChip
-    self._sats = _try(lambda: SatelliteChip(58, bg=rl.Color(0, 0, 0, 150)))
+    self._sats = _try(lambda: SatelliteChip(84, bg=rl.Color(0, 0, 0, 150)))   # 2026-12-14: taller, GPS accuracy under the count
     # LOCAL PATCH (2026-12-04): flag button bottom right - marks a moment of the drive for later review
     from openpilot.selfdrive.ui.sunnypilot.onroad.flag_button import FlagButton
     self._flag = _try(FlagButton)
