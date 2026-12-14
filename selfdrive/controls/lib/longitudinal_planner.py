@@ -227,6 +227,15 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       output_a_target = float(mc.a_cmd)
       self.v_desired_filter.x = v_ego
       self.a_desired = output_a_target
+    # ...and its exit acceleration (Matt is back on the gas ~1 s after the tightest point, the MPC passed on only part of it),
+    # only with no car within following range; the chosen-target check keeps speed limit / set speed in charge
+    lead = sm['radarState'].leadOne
+    if mode == 'acc' and not reset_state and mc is not None and mc.active and getattr(mc, "exiting", False) and \
+       mc.output_v_target <= self.output_v_target + 0.01 and mc.a_cmd > output_a_target and \
+       not (lead.status and lead.dRel < max(50.0, 4.0 * v_ego)):
+      output_a_target = float(mc.a_cmd)
+      self.v_desired_filter.x = v_ego
+      self.a_desired = output_a_target
 
     for idx in range(2):
       accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)
