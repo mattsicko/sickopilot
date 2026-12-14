@@ -187,7 +187,8 @@ class LongitudinalPlannerSP:
       self._mc_last_log = now
       cloudlog.event("map_curve", why=mc.why, map_ok=mc.map_ok, recorded=mc.recorded, with_stock=mc.with_stock,
                      active=mc.active, v=round(v_ego, 2),
-                     v_target=round(min(mc.output_v_target, 99), 2), a_cmd=round(mc.a_cmd, 2))
+                     v_target=round(min(mc.output_v_target, 99), 2), a_cmd=round(mc.a_cmd, 2),
+                     lim=getattr(mc, "limiter", ""), lims={k: round(v, 2) for k, v in getattr(mc, "lim_dbg", {}).items()})
 
   def update(self, sm: messaging.SubMaster) -> None:
     self.events_sp.clear()
