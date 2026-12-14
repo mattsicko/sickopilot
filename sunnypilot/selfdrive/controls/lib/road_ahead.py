@@ -302,6 +302,7 @@ class RoadAhead:
     self.k_mem = None             # remembered |curvature| along the path (NaN = never driven) for the last update
     self.n_mem = None
     self.c_mem = None
+    self.line_q = None            # map line quality per path point (_line_quality)
     self.available = self.tiles.db is not None
     self._local = None        # (lat0, lon0, [xy polylines]) cached around the car
     self._last_line = None    # (line index in local set, direction) of the previous match
@@ -378,6 +379,7 @@ class RoadAhead:
       pts.extend(l[si + 1:])
     else:
       pts.extend(l[si::-1])
+    vcls = [self._cls[li]] * len(pts)   # road class of each path point (map line quality features)
     total = float(np.sum(np.hypot(*np.diff(np.array(pts), axis=0).T))) if len(pts) > 1 else 0.0
     cur_li = li
     visited = {li}
@@ -414,8 +416,38 @@ class RoadAhead:
       seg = cl[1:]
       total += float(np.sum(np.hypot(*np.diff(np.vstack([pts[-1], seg]), axis=0).T)))
       pts.extend(seg)
+      vcls.extend([self._cls[cj]] * len(seg))
       cur_li = cj
+    self._path_cls = np.array(vcls)
     return np.array(pts)
+
+  @staticmethod
+  def _line_quality(s, path, d, pcls):
+    """LOCAL PATCH (2026-12-14): how trustworthy the map line is around each path point (map_curve per-bend margin,
+    ~/homelab/mapcal/rt/confidence.py). Per point: road class, median map-point spacing within +-60 m, map points
+    within +-80 m, zig-zag share (turning the 'wrong' way within +-80 m). None if unavailable."""
+    if pcls is None or len(d) < 3:
+      return None
+    h = np.unwrap(np.arctan2(np.diff(path[:, 0]), np.diff(path[:, 1])))
+    t = np.diff(h)                              # turn at each inner map point
+    dv = d[1:-1]
+    n = len(s)
+    cls = np.empty(n, dtype=np.int16); sp = np.empty(n); npts = np.empty(n, dtype=np.int32); zig = np.empty(n)
+    for i, si in enumerate(s):
+      cls[i] = pcls[min(int(np.searchsorted(d, si)), len(pcls) - 1)]
+      w6 = np.abs(d - si) <= 60.0
+      dd = np.diff(d[w6])
+      sp[i] = float(np.median(dd)) if len(dd) else 50.0
+      w8 = np.abs(d - si) <= 80.0
+      npts[i] = int(w8.sum())
+      tw = t[np.abs(dv - si) <= 80.0]
+      tot = float(np.sum(np.abs(tw)))
+      if tot > 0:
+        main = np.sign(np.sum(tw)) or 1.0
+        zig[i] = float(np.sum(np.abs(tw[np.sign(tw) == -main]))) / tot
+      else:
+        zig[i] = 0.0
+    return dict(cls=cls, sp=sp, npts=npts, zig=zig)
 
   def update(self, lat, lon, bearing_deg):
     """Returns (s, k): distance ahead (m) and signed curvature (1/m, left positive) at STEP_M spacing, or None."""
@@ -439,6 +471,7 @@ class RoadAhead:
     seg = np.hypot(*np.diff(path, axis=0).T)
     keep = np.r_[True, seg > 0.05]
     path = path[keep]
+    pcls = self._path_cls[keep] if getattr(self, "_path_cls", None) is not None and len(self._path_cls) == len(keep) else None
     d = np.r_[0, np.cumsum(np.hypot(*np.diff(path, axis=0).T))]
     if d[-1] < 3 * STEP_M:
       return None
@@ -455,6 +488,7 @@ class RoadAhead:
       return np.convolve(np.pad(k_raw, n, mode="edge"), w, mode="valid")
     k = smooth(self.smooth_m)
     self.k_extra = {wd: smooth(wd) for wd in self.extra_smooth}
+    self.line_q = self._line_quality(s, path, d, pcls)
     # remembered bends along the path (from your own drives)
     self.k_mem = None
     self.n_mem = None             # number of separate drives behind each k_mem reading

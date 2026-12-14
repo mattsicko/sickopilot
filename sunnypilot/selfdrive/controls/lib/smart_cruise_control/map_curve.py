@@ -194,6 +194,46 @@ MAP_CAM_T = float(os.getenv("MC_MAP_CAM_T", "2.0"))             # s: camera deci
 WITH_STOCK_MARGIN_V2 = float(os.getenv("MC_WITH_STOCK_MARGIN_V2", "0.5"))
 MAP_ONLY_CAP_V2 = float(os.getenv("MC_MAP_ONLY_CAP_V2", "2.1"))  # m/s^2 cornering cap on map-only bends (Matt drives 2.0-2.3; 2.2 let 3 short sharp bends reach 2.7 in sims)
 SNAP_OK_M, GPS_ACC_OK, FIX_MAX_AGE = 15.0, 15.0, 1.5
+# LOCAL PATCH (2026-12-14, Matt: unfamiliar roads all over eastern NY - "smooth and controlled but not slow"; Route 22
+# Petersburgh planned ~47 mph for R450 bends). Per-bend map confidence instead of one margin (MAP_SHARP_Q 1.45 + the
+# 20 m reading) everywhere: the margin depends on how trustworthy the map line is there - road class, map-point
+# spacing, points near the bend, zig-zag, short tight bend (map_margins.json, fitted on 6173 recorded bends across all
+# drives, ~/homelab/mapcal/rt/confidence.py, 90th percentile of real/map, checked on held-out areas): ~x1.15-1.2 on
+# clean state/county lines, ~x1.3-1.4 on town roads, x2-5 on sparse / zig-zag / short-tight ones. Only OSM-line
+# features: works in any state. MC_MAP_CONF=0 -> the previous rule.
+MAP_CONF = os.getenv("MC_MAP_CONF", "1") == "1"
+MAP_CONF_MID_K20 = float(os.getenv("MC_MAP_CONF_MID_K20", "0.0"))   # mid plan from the 40 m reading alone on trusted lines
+_MARGINS = None
+
+
+def _margins():
+  global _MARGINS
+  if _MARGINS is None:
+    import json
+    try:
+      with open(os.getenv("MC_MAP_MARGINS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "map_margins.json"))) as f:
+        _MARGINS = json.load(f)
+    except (OSError, ValueError):
+      _MARGINS = {}
+  return _MARGINS
+
+
+def map_margin(cls, sp, npts, zig, short_ratio):
+  """per-point planning margin on the map's 40 m reading (>= 1), NaN where the table has nothing (not classes 2-5)."""
+  t = _margins()
+  if not t:
+    return np.full(len(cls), np.nan)
+  g = t.get("_global", 1.4)
+  out = np.full(len(cls), np.nan)
+  spb = np.digitize(sp, [25.0, 45.0])
+  for i in range(len(cls)):
+    c = int(cls[i])
+    if not 2 <= c <= 5:
+      continue
+    par = c * 10 + int(spb[i])
+    leaf = par * 1000 + int(zig[i] >= 0.15) * 100 + int(npts[i] >= 6) * 10 + int(short_ratio[i] >= 1.6)
+    out[i] = max(1.0, t.get(str(leaf), t.get("_parent_" + str(par), g)))
+  return out
 DT = 0.05
 
 
@@ -259,6 +299,12 @@ class MapCurve:
         k_sharp = np.maximum(k_sharp, np.abs(k20) * SHARP_MARGIN)
       short = np.abs(k20) >= MAP_SHORT_RATIO * np.maximum(k40, 1e-5)
       k_gentle = np.maximum(k40, MAP_MID_K20 * np.abs(k20)) * MAP_GENTLE_Q   # = plan estimate x MAP_GENTLE_Q
+      lq = getattr(ra, "line_q", None)
+      if MAP_CONF and lq is not None and len(lq["cls"]) == len(s):
+        mg = map_margin(lq["cls"], lq["sp"], lq["npts"], lq["zig"], np.abs(k20) / np.maximum(k40, 1e-5))
+        ok = np.isfinite(mg)
+        k_sharp = np.where(ok, k40 * np.nan_to_num(mg, nan=1.0), k_sharp)
+        k_gentle = np.where(ok, np.maximum(k40, MAP_CONF_MID_K20 * np.abs(k20)) * MAP_GENTLE_Q, k_gentle)
     else:
       k_sharp = np.maximum(np.abs(k20), np.abs(k50)) * SHARP_MARGIN
       k_gentle = np.abs(k20) / GENTLE_RATIO
