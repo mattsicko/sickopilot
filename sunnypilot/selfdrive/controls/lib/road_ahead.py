@@ -178,11 +178,91 @@ class BendMemory:
       self.cache.popitem(last=False)
     return cells
 
+  def _tile_arr(self, key):
+    """LOCAL PATCH (2026-12-14): one tile's cells as arrays for the vectorised lookup: grid key (5 m cell, as _tile),
+    lat, lon, heading bin, k, drives, clean."""
+    ak = ("arr", key)
+    if ak in self.cache:
+      self.cache.move_to_end(ak)
+      return self.cache[ak]
+    arr = None
+    if self.db is not None:
+      row = self.db.execute("SELECT d FROM t WHERE k=?", (key,)).fetchone()
+      if row:
+        a = np.frombuffer(zlib.decompress(row[0]), dtype=np.dtype([("lat", "<i4"), ("lon", "<i4"), ("h", "u1"), ("k", "<u2"), ("n", "u1")]))
+        lat, lon = a["lat"] / 1e6, a["lon"] / 1e6
+        ci = np.round(lat * M_LAT / self.CELL_M).astype(np.int64)
+        cj = np.round(lon * (M_LON * np.cos(np.radians(lat))) / self.CELL_M).astype(np.int64)
+        arr = (self._gkey(ci, cj), lat, lon, a["h"].astype(np.int16), a["k"] / 1e5, (a["n"] & 0x7f).astype(np.int32), (a["n"] & 0x80) > 0)
+    self.cache[ak] = arr
+    if len(self.cache) > self.cap:
+      self.cache.popitem(last=False)
+    return arr
+
+  @staticmethod
+  def _gkey(ci, cj):
+    return ci * (1 << 22) + (cj + (1 << 21))
+
   def lookup(self, lats, lons, bearings_deg, with_passes=False):
-    """|curvature| remembered at each point (NaN where that road was never driven in that direction).
-    with_passes: also return how many separate drives that reading comes from (0 where none)."""
+    """|curvature| remembered at each point (NaN where that road was never driven in that direction): the sharpest
+    cell within RADIUS_M and +-1 heading bin among the 5x5 grid cells around the point. with_passes: also return how
+    many separate drives that reading comes from (0 where none). self.last_clean: per point, the reading has the
+    clean-drive mark (BUILD_VERSION 3).
+    LOCAL PATCH (2026-12-14): vectorised (same cells and rules as lookup_slow, plus cells across a tile edge). The
+    per-cell Python loop took 20-60 ms per call on sdr (~3x that on the comma) on well-recorded roads, in the planner
+    process every 0.5 s - drives e8/e9 'communication issue' (plannerd late: longitudinalPlan 18 Hz)."""
+    n_pts = len(lats)
+    out = np.full(n_pts, np.nan)
+    passes = np.zeros(n_pts, dtype=np.int32)
+    clean = np.zeros(n_pts, dtype=bool)
+    self.last_clean = clean
+    if self.db is None or n_pts == 0:
+      return (out, passes) if with_passes else out
+    lats = np.asarray(lats, dtype=float); lons = np.asarray(lons, dtype=float)
+    hb = ((np.asarray(bearings_deg, dtype=float) % 180.0) // self.HBIN).astype(np.int16)
+    m_lon = M_LON * np.cos(np.radians(lats))
+    pad_lat, pad_lon = 12.0 / M_LAT, 12.0 / float(np.min(m_lon))
+    keys = set()
+    for dla in (-pad_lat, 0.0, pad_lat):
+      for dlo in (-pad_lon, 0.0, pad_lon):
+        keys.update(((((lats + dla + 90) / TILE).astype(np.int64) << 16) | ((lons + dlo + 180) / TILE).astype(np.int64)).tolist())
+    parts = [a for a in (self._tile_arr(k) for k in sorted(keys)) if a is not None]
+    if not parts:
+      return (out, passes) if with_passes else out
+    gk, clat, clon, ch, ck, cn, cc = (np.concatenate([p_[i] for p_ in parts]) for i in range(7))
+    o = np.argsort(gk, kind="stable")
+    gk, clat, clon, ch, ck, cn, cc = gk[o], clat[o], clon[o], ch[o], ck[o], cn[o], cc[o]
+    uk, st, cnt = np.unique(gk, return_index=True, return_counts=True)
+    ci = np.round(lats * M_LAT / self.CELL_M).astype(np.int64)
+    cj = np.round(lons * m_lon / self.CELL_M).astype(np.int64)
+    d = np.arange(-2, 3)
+    q = self._gkey((ci[:, None] + np.repeat(d, 5)[None, :]), (cj[:, None] + np.tile(d, 5)[None, :]))   # P x 25
+    pos = np.clip(np.searchsorted(uk, q), 0, len(uk) - 1)
+    found = uk[pos] == q
+    best_k = np.full(n_pts, -1.0); best_e = np.zeros(n_pts, dtype=np.int64)
+    for j in range(int(cnt.max())):
+      valid = found & (j < cnt[pos])
+      e = np.where(valid, st[pos] + j, 0)
+      dh = (ch[e] - hb[:, None]) % self.NHB
+      dy = (clat[e] - lats[:, None]) * M_LAT
+      dx = (clon[e] - lons[:, None]) * m_lon[:, None]
+      ok = valid & (np.minimum(dh, self.NHB - dh) <= 1) & (dx * dx + dy * dy <= self.RADIUS_M ** 2)
+      kk = np.where(ok, ck[e], -1.0)
+      jj = np.argmax(kk, axis=1); kj = kk[np.arange(n_pts), jj]
+      better = kj > best_k
+      best_k = np.where(better, kj, best_k); best_e = np.where(better, e[np.arange(n_pts), jj], best_e)
+    hit = best_k >= 0
+    out[hit] = ck[best_e[hit]]
+    passes[hit] = cn[best_e[hit]]
+    clean[hit] = cc[best_e[hit]]
+    return (out, passes) if with_passes else out
+
+  def lookup_slow(self, lats, lons, bearings_deg, with_passes=False):
+    """the previous per-cell loop (kept for tests: tools compare it with lookup())"""
     out = np.full(len(lats), np.nan)
     passes = np.zeros(len(lats), dtype=np.int32)
+    clean = np.zeros(len(lats), dtype=bool)
+    self.last_clean = clean
     if self.db is None:
       return (out, passes) if with_passes else out
     for i, (la, lo, br) in enumerate(zip(lats, lons, bearings_deg)):
@@ -191,7 +271,7 @@ class BendMemory:
       cj = round(lo * m_lon / self.CELL_M)
       hb = int((br % 180.0) // self.HBIN)
       cells = self._tile((int((la + 90) / TILE) << 16) | int((lo + 180) / TILE))
-      best = None; best_n = 0
+      best = None; best_n = 0; best_c = False
       for di in (-2, -1, 0, 1, 2):
         for dj in (-2, -1, 0, 1, 2):
           for h, k, cla, clo, n in cells.get((ci + di, cj + dj), ()):
@@ -200,10 +280,11 @@ class BendMemory:
             if math.hypot((cla - la) * M_LAT, (clo - lo) * m_lon) > self.RADIUS_M:
               continue
             if best is None or k > best:
-              best, best_n = k, n
+              best, best_n, best_c = k, n & 0x7f, bool(n & 0x80)
       if best is not None:
         out[i] = best
         passes[i] = best_n
+        clean[i] = best_c
     return (out, passes) if with_passes else out
 
 
@@ -220,6 +301,7 @@ class RoadAhead:
     self.a_steer = None           # learned cornering limit along the path (inf = none) for the last update
     self.k_mem = None             # remembered |curvature| along the path (NaN = never driven) for the last update
     self.n_mem = None
+    self.c_mem = None
     self.available = self.tiles.db is not None
     self._local = None        # (lat0, lon0, [xy polylines]) cached around the car
     self._last_line = None    # (line index in local set, direction) of the previous match
@@ -376,12 +458,14 @@ class RoadAhead:
     # remembered bends along the path (from your own drives)
     self.k_mem = None
     self.n_mem = None             # number of separate drives behind each k_mem reading
+    self.c_mem = None             # reading has the clean-drive mark (one clean drive is enough, 2026-12-14)
     clat = math.cos(math.radians(lat0))
     plat = lat0 + py / M_LAT
     plon = lon0 + px / (M_LON * clat)
     brg = np.degrees(np.arctan2(np.gradient(px), np.gradient(py))) % 360.0
     if self.memory.available:
       self.k_mem, self.n_mem = self.memory.lookup(plat, plon, brg, with_passes=True)
+      self.c_mem = self.memory.last_clean
     # bends where steering ran out before: their own cornering limit (inf elsewhere)
     self.steer_limits.maybe_reload(time.monotonic())
     self.a_steer = self.steer_limits.lookup(plat, plon, brg)

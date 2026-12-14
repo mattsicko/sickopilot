@@ -35,7 +35,7 @@ TILE = 0.02
 M_LAT = 110540.0
 M_LON = 111320.0
 TRACK_VERSION = 2
-BUILD_VERSION = 2         # memory build rules (2 = junction turns left out, 2026-12-05); stored in meta 'build'
+BUILD_VERSION = 3         # memory build rules (2 = junction turns left out, 2026-12-05; 3 = clean-drive mark + drive ends left out, 2026-12-14)
 GPS_HALF_M = 15.0
 MIN_V = 5.0              # m/s: slower samples say little about the bend
 MAX_ACC = 10.0           # m: GPS accuracy needed
@@ -46,9 +46,30 @@ TURN_EXT_M = 90.0        # the dropped stretch runs over the whole curving part,
 FAST_TURN_V = 12.5       # m/s (28 mph)
 TURN_PAD_M = 25.0        # plus this much either side (straightening out / pulling away after the turn)
 TURN_K = 1 / 150.0       # 'still curving' (1/m)
+# LOCAL PATCH (2026-12-14, Matt: "slows before my right turn onto a side road", Eastern Union Tpk -> Holcomb Rd):
+# drive ba's recording began 29 m from that junction, mid-turn out of Holcomb Rd at 4 m/s; the turn checker only saw
+# its second half (Eastern Union both ways = "a real bend") and kept it - R18-37 m cells 33-50 m before the junction
+# that (heading stored mod 180) also matched Matt's way home. The ends of every drive (pulling out, starting mid-turn,
+# parking) are now left out, and a turn cut off by the start or end of a drive counts as a junction turn.
+DRIVE_END_M = 60.0
+# LOCAL PATCH (2026-12-14, Matt: "phantom slowdown near 42.6735,-73.5921" NW-bound on Averill Park Rd): ONE drive (d5)
+# pulled out of a lot at 42.6764,-73.5963 at 17 mph and merged at a shallow angle (< TURN_DEG, not seen as a turn) ->
+# an R86 cell one heading bin off the road's; the lookup (+-1 bin) then braked every straight pass, 61 -> 43 mph.
+# Consensus: a cell read by only LONE_MAX drive(s) is dropped where the same spot (+-1 cell, +-1 heading bin) has a
+# cell read by >= CONSENSUS_N drives that is at least CONSENSUS_RATIO x gentler.
+LONE_MAX = 1
+CONSENSUS_N = 3
+CONSENSUS_RATIO = 2.0
 BRANCH_R_M = (20.0, 35.0)  # count the mapped roads leaving circles of these radii around the turn
 BRANCH_MATCH_DEG = 40.0  # a road leaving within this of where you came from / went is that road
 BRANCH_MERGE_DEG = 20.0
+# LOCAL PATCH (2026-12-14, Matt: "turns already recorded from a previous drive ... no longer need to wait to drive a
+# curve three times"). Leave-one-drive-out on 7095 readings of bends recorded 4+ times (simlab /opt/f9/cur/onepass.py):
+# ONE drive with GPS accuracy < CLEAN_ACC and speed >= CLEAN_V reads the bend within -15%..+16% (80%), > 35% too gentle
+# 4.1% (all single drives 4.8%; GPS 3-10 m or < 12 m/s: 13-15%). Such a cell gets the clean mark: the high bit of the
+# stored drive count (drives = n & 0x7f, clean = n >> 7).
+CLEAN_ACC = 3.0          # m
+CLEAN_V = 12.0           # m/s (27 mph)
 ROW = np.dtype([("lat", "<i4"), ("lon", "<i4"), ("h", "u1"), ("k", "<u2"), ("n", "u1")])
 
 
@@ -182,6 +203,7 @@ def junction_turns(lat, lon, hdg, v, roads, info=None):
   mv = np.r_[True, np.diff(s) > 0.01] & (v > 1.0)
   if mv.sum() < 20:
     return mask
+  mask |= (s < s[mv][0] + DRIVE_END_M) | (s > s[mv][-1] - DRIVE_END_M)   # ends of the drive
   sm, hm = s[mv], np.unwrap(np.radians(hdg[mv]))
   sm, iu = np.unique(sm, return_index=True)
   hm = hm[iu]
@@ -233,6 +255,7 @@ def junction_turns(lat, lon, hdg, v, roads, info=None):
     # another way to go at the turn (intersection) that isn't a lesser side road off a bend you followed, or your path
     # left / joined the mapped roads (driveway, lot)
     jt = any(not mb and (e > 0 or ci == 99 or co == 99) for _, ci, co, _, e, mb in verdicts)   # either radius
+    jt = jt or sa - half < g[0] + 10.0 or sa + half > g[-1] - 10.0   # turn cut off by the start / end of the drive
     # stretch to drop: from where the heading leaves the entry heading to where it settles on the exit heading
     # ...and on over any curving next to it (a two-part turn, slowing into a lot), at most TURN_EXT_M each way
     kg = np.abs(np.gradient(H, g))
@@ -292,7 +315,7 @@ def build(tracks, roads=None, info=None):
   tracks = list(tracks)
   if roads is not False:
     drop_junction_turns(tracks, roads, info)
-  keys, vals, drv = [], [], []
+  keys, vals, drv, cln = [], [], [], []
   ids = {}
   for drive, d in tracks:
     if "lat" not in d or not len(d["lat"]):
@@ -305,6 +328,7 @@ def build(tracks, roads=None, info=None):
     if not sel.any():
       continue
     lat, lon, hdg, k = d["lat"][sel], d["lon"][sel], d["hdg"][sel], d["k"][sel]
+    cln.append((d["acc"][sel] < CLEAN_ACC) & (d["v"][sel] >= CLEAN_V))
     ci = np.round(lat * M_LAT / CELL_M).astype(np.int64)
     cj = np.round(lon * (M_LON * np.cos(np.radians(lat))) / CELL_M).astype(np.int64)
     hb = ((hdg % 180.0) // HBIN).astype(np.int64)
@@ -312,19 +336,46 @@ def build(tracks, roads=None, info=None):
     vals.append(np.asarray(k, dtype=float))
     drv.append(np.full(len(k), ids.setdefault(drive, len(ids)), dtype=np.int64))
   if not keys:
-    return tuple(np.zeros(0) for _ in range(5))
-  key, val, dr = np.concatenate(keys), np.concatenate(vals), np.concatenate(drv)
-  # 1) per cell and drive: max |k|
+    return tuple(np.zeros(0) for _ in range(6))
+  key, val, dr, cl = np.concatenate(keys), np.concatenate(vals), np.concatenate(drv), np.concatenate(cln)
+  # 1) per cell and drive: max |k| (and whether that reading was clean)
   o = np.lexsort((val, dr, key))
-  key, val, dr = key[o], val[o], dr[o]
+  key, val, dr, cl = key[o], val[o], dr[o], cl[o]
   last = np.r_[(key[1:] != key[:-1]) | (dr[1:] != dr[:-1]), True]
-  key, val, dr = key[last], val[last], dr[last]          # sorted by key; val = max per (cell, drive)
-  # 2) per cell: median across drives
+  key, val, dr, cl = key[last], val[last], dr[last], cl[last]   # sorted by key; val = max per (cell, drive)
+  # 2) per cell: median across drives; clean if any drive read it cleanly
   o = np.lexsort((val, key))
-  key, val, dr = key[o], val[o], dr[o]
+  key, val, dr, cl = key[o], val[o], dr[o], cl[o]
   start = np.r_[0, np.flatnonzero(key[1:] != key[:-1]) + 1]
   n = np.diff(np.r_[start, len(key)])
   med = 0.5 * (val[start + (n - 1) // 2] + val[start + n // 2])
+  clean = np.maximum.reduceat(cl.astype(np.uint8), start).astype(bool)
+  # 2b) consensus: lone readings that the well-driven cells around them contradict (see LONE_MAX)
+  cells0 = key[start]
+  lone = n <= LONE_MAX
+  if lone.any():
+    ci0, cj0, hb0 = _unpack(cells0)
+    well = n >= CONSENSUS_N
+    wk, wmed = cells0[well], med[well]
+    o_w = np.argsort(wk); wk, wmed = wk[o_w], wmed[o_w]
+    gentlest = np.full(len(cells0), np.inf)
+    li = np.flatnonzero(lone)
+    for da in (-1, 0, 1):
+      for db in (-1, 0, 1):
+        for dh in (-1, 0, 1):
+          q = _pack(ci0[li] + da, cj0[li] + db, (hb0[li] + dh) % NHB)
+          j = np.clip(np.searchsorted(wk, q), 0, max(len(wk) - 1, 0))
+          hit = (wk[j] == q) if len(wk) else np.zeros(len(q), dtype=bool)
+          gentlest[li[hit]] = np.minimum(gentlest[li[hit]], wmed[j[hit]])
+    drop = lone & (med > CONSENSUS_RATIO * gentlest)
+    if drop.any():
+      keepc = ~drop
+      # rebuild the per-(cell, drive) arrays without the dropped cells
+      cell_of = np.repeat(np.arange(len(cells0)), n)
+      sel = keepc[cell_of]
+      key, val, dr = key[sel], val[sel], dr[sel]
+      med, clean, n = med[keepc], clean[keepc], n[keepc]
+      start = np.r_[0, np.flatnonzero(key[1:] != key[:-1]) + 1] if len(key) else np.zeros(0, dtype=int)
   cells = key[start]
   # 3) separate drives within +-1 cell and +-1 heading bin
   ci, cj, hb = _unpack(key)
@@ -344,18 +395,19 @@ def build(tracks, roads=None, info=None):
   ci, cj, hb = _unpack(cells)
   lat = ci * CELL_M / M_LAT
   lon = cj * CELL_M / (M_LON * np.cos(np.radians(lat)))
-  return lat, lon, hb, med, drives
+  return lat, lon, hb, med, drives, clean
 
 
 def write(cells, out_path):
   """cells from build() -> sqlite at out_path (atomic: tmp + rename). Returns number of tiles."""
-  lat, lon, hb, k, n = cells
+  lat, lon, hb, k, n = cells[:5]
+  clean = cells[5] if len(cells) > 5 else np.zeros(len(lat), dtype=bool)
   rows = np.zeros(len(lat), dtype=ROW)
   rows["lat"] = np.round(lat * 1e6).astype(np.int32)
   rows["lon"] = np.round(lon * 1e6).astype(np.int32)
   rows["h"] = hb
   rows["k"] = np.minimum(np.round(k * 1e5), 65535).astype(np.uint16)
-  rows["n"] = np.minimum(n, 255)
+  rows["n"] = np.minimum(n, 127) | np.where(clean, 128, 0)   # high bit = clean-drive mark (BUILD_VERSION 3)
   tk = (((lat + 90) / TILE).astype(np.int64) << 16) | ((lon + 180) / TILE).astype(np.int64)
   o = np.argsort(tk, kind="stable")
   tk, rows = tk[o], rows[o]
