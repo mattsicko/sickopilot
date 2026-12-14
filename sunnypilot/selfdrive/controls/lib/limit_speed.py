@@ -12,7 +12,11 @@ How it drives:
     noticed the car waited a few seconds after every limit change before speeding up or slowing down.
   - slowing for a lower limit is smooth: the target handed to the planner is never more than 2 m/s below the
     current speed (~-0.6 m/s^2 braking; was 1 m/s = ~-0.34, half as fast to shed speed).
-  - a LOWER limit the map knows is coming (same road, GPS fix): a planned coast-down at ~PRE_DECEL m/s^2 so the car
+  - a limit change (2026-12-14, Matt): the target moves steadily from the old speed to the new one over RAMP_S s
+    before to RAMP_S s after the sign (halfway at the sign), up or down. Needs the map to know the change is coming
+    (same road, GPS fix); a change only seen as it happens (camera, map without warning) ramps over the RAMP_S s after.
+    Replaced the 2026-12-10 coast-down below:
+  - (old) a LOWER limit the map knows is coming (same road, GPS fix): a planned coast-down at ~PRE_DECEL m/s^2 so the car
     reaches the new speed at the sign instead of starting there (2026-12-07, Matt: "start slowing sooner, smooth").
     The camera can't see signs early, so this needs the map; at the sign the normal rules above take over.
   - the gas pedal overrides as usual.
@@ -34,6 +38,10 @@ DOWN_STEP_MS = 2.0
 V_CRUISE_UNSET = 255.0
 PRE_DECEL = 0.5      # m/s^2 planned coast-down for a lower limit ahead
 PRE_HOLD_S = 5.0     # keep a lower-limit-ahead warning through short map dropouts (distance counted down by speed)
+RAMP_S = 5.0         # Matt: start applying the new limit 5 s before the change, finish 5 s after
+RAMP_LEAD_S = 2.5    # the car trails a moving speed target by ~2-3 s (MPC + brakes): run the ramp this far ahead so the
+                     # CAR's speed changes over -5..+5 s (sims: target-on-time gave car -2.8..+8 s)
+RAMP_HOLD_S = 10.0   # map warned of a change that never came (turned off / map lag): keep the new speed this long, then ramp back
 PRE_LEAD_S = 3.0     # s of travel added: planner + brake response, so the slowing is done AT the sign (sim-tuned)
 
 
@@ -77,13 +85,20 @@ class LimitSpeed:
     self._last_read = -1e9
     self._written = None
     self.output_v_target = V_CRUISE_UNSET
-    self._ahead = None   # (limit m/s, distance m, time) of the last lower-limit-ahead warning
+    self._ahead = None   # (limit m/s, distance m, time) of the last limit-ahead warning
+    self._tr = None      # ramp: [v_from, v_to, t_start, t_end, anticipated, t_sign] (m/s, s)
+    self._v_out_level = None   # where the target is now (ramp value), for starting the next ramp without a step
 
   def _reload(self, now):
     if now - self._last_read > 2.0:
       self._last_read = now
       self.enabled = os.path.exists(FLAG)
       self.table = read_table()
+
+  def _ramp_value(self, now):
+    v_from, v_to, t0, t1 = self._tr[:4]
+    f = min(max((now - t0) / max(t1 - t0, 0.1), 0.0), 1.0)
+    return v_from + (v_to - v_from) * f
 
   def update(self, limit_ms: float, v_ego: float, long_active: bool, now: float,
              ahead_ms: float = 0.0, ahead_dist: float = 0.0) -> float:
@@ -92,10 +107,11 @@ class LimitSpeed:
       self._ahead = (ahead_ms, ahead_dist, now)
     elif self._ahead is not None:   # map dropout: keep the warning a few seconds, counting the distance down
       a_lim, a_d, a_t = self._ahead
-      if now - a_t > PRE_HOLD_S and not (0 < limit_ms <= a_lim + 0.1):   # stale
+      if now - a_t > PRE_HOLD_S:
         self._ahead = None
       else:
         ahead_ms, ahead_dist = a_lim, max(0.0, a_d - v_ego * (now - a_t))
+    prev = self.target_mph
     if not self.enabled or limit_ms <= 0:
       self.target_mph = None
       self._cand = None
@@ -107,21 +123,38 @@ class LimitSpeed:
         self._cand, self._cand_t = want, now
       if want != self.target_mph and now - self._cand_t >= SETTLE_S:
         self.target_mph = want
-    if self._ahead is not None and self.target_mph is not None and \
-       self.target_mph <= round(speed_for_limit(self._ahead[0] / MPH, self.table)):
-      self._ahead = None   # the new limit's speed is now the normal target: warning done
+    if self.target_mph is None:
+      self._tr, self._v_out_level = None, None
+    else:
+      v_cur = self.target_mph * MPH
+      level = self._ramp_value(now) if self._tr is not None else (self._v_out_level if self._v_out_level is not None else v_cur)
+      # 1. the map says the limit changes ahead: ramp from RAMP_S before the sign to RAMP_S after it
+      if ahead_ms > 0 and ahead_dist > 0.0:
+        v_new = speed_for_limit(ahead_ms / MPH, self.table) * MPH
+        t_sign = now + ahead_dist / max(v_ego, 1.0)
+        if abs(v_new - v_cur) > 0.3 and t_sign - now <= RAMP_S:
+          if self._tr is not None and self._tr[4] and abs(self._tr[1] - v_new) < 0.3:
+            self._tr[2], self._tr[3], self._tr[5] = t_sign - RAMP_S, t_sign + RAMP_S, t_sign   # refine the timing
+          elif self._tr is None or now >= self._tr[2]:
+            self._tr = [level, v_new, t_sign - RAMP_S, t_sign + RAMP_S, True, t_sign]
+      # 2. the limit in force changed
+      if prev is not None and self.target_mph != prev:
+        if not (self._tr is not None and abs(self._tr[1] - v_cur) < 0.3):   # not the one we were already ramping to
+          self._tr = [level, v_cur, now, now + RAMP_S, False, now]
+      # 3. ramp finished / warned change never came
+      if self._tr is not None and now >= self._tr[3]:
+        if abs(self._tr[1] - v_cur) < 0.3:
+          self._tr = None
+        elif self._tr[4] and now - self._tr[3] > RAMP_HOLD_S:   # we never reached that limit: ramp back
+          self._tr = [self._tr[1], v_cur, now, now + RAMP_S, False, now]
+      ramping = self._tr is not None
+      v_level = self._ramp_value(now + (RAMP_LEAD_S if self._tr[4] else 0.0)) if ramping else v_cur   # lead only when warned
+      self._v_out_level = self._ramp_value(now) if ramping else v_cur
     if self.target_mph is None or not long_active:
       self.output_v_target = V_CRUISE_UNSET
     else:
-      v_t = self.target_mph * MPH
-      # lower limit coming up: coast down so we arrive at its speed at the sign. Distance 0 = at/past the sign while
-      # the map hasn't switched its current limit yet (it lags ~2 s): hold the new speed, don't speed back up.
-      if ahead_ms > 0:
-        v_new = speed_for_limit(ahead_ms / MPH, self.table) * MPH
-        if v_new < v_t:
-          d = max(0.0, ahead_dist - v_ego * PRE_LEAD_S)
-          v_t = min(v_t, (v_new ** 2 + 2 * PRE_DECEL * d) ** 0.5)
-      self.output_v_target = max(v_t, v_ego - DOWN_STEP_MS)
+      # ramps are already gradual; the step limit is for anything else (e.g. a limit gone and back)
+      self.output_v_target = v_level if self._tr is not None else max(v_level, v_ego - DOWN_STEP_MS)
     self._publish()
     return self.output_v_target
 

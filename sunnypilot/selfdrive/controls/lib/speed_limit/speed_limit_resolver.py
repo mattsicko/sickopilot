@@ -81,7 +81,7 @@ class SpeedLimitResolver:
     self.source = SpeedLimitSource.none
     self.gps_ok = False
     self._gps_ok_frames = 0
-    self.ahead_limit = 0.   # LOCAL PATCH: next LOWER map limit on this road (m/s), 0 = none / unknown
+    self.ahead_limit = 0.   # LOCAL PATCH: next map limit on this road (m/s, higher or lower), 0 = none / unknown
     self.ahead_dist = 0.    # metres to where it starts
     # LOCAL PATCH: newest change wins between the car's sign camera and the map (priority policies). Last non-zero
     # value seen from each source; the source whose value changed most recently is in charge while it has a limit.
@@ -186,7 +186,8 @@ class SpeedLimitResolver:
     # LOCAL PATCH (sickopilot, 2026-12-07, Matt): the lower limit ahead is handed to limit_speed (Drive at My Speed),
     # which plans a smooth coast-down to arrive at the new speed at the sign. Stock switched the limit itself early
     # (when 1 m/s^2 from v_ego to the raw limit would just make it), which also moved the on-screen sign early.
-    if 0. < next_speed_limit < speed_limit:
+    # 2026-12-14: higher limits too (limit_speed ramps both ways, 5 s before to 5 s after the sign)
+    if next_speed_limit > 0. and abs(next_speed_limit - speed_limit) > 0.3:
       self.ahead_limit, self.ahead_dist = next_speed_limit, distance_to_speed_limit_ahead
 
   def _get_source_solution_according_to_policy(self) -> custom.LongitudinalPlanSP.SpeedLimit.Source:

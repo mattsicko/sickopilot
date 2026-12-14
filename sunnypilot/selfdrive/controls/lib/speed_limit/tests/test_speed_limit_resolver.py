@@ -231,7 +231,10 @@ def test_lower_limit_ahead_is_reported_not_switched(mocker: MockerFixture):
   assert resolver.speed_limit == 20.1                     # current limit stays until the sign
   assert resolver.ahead_limit == 17.9
   assert 0. < resolver.ahead_dist <= 30.
-  mp.speedLimitAhead = 24.6                                # a HIGHER limit ahead is not reported
+  mp.speedLimitAhead = 24.6                                # a HIGHER limit ahead is reported too (2026-12-14 ramps)
+  resolver.update(22.3, sm)
+  assert resolver.ahead_limit == 24.6
+  mp.speedLimitAhead = 20.1                                # same as now: nothing ahead
   resolver.update(22.3, sm)
   assert resolver.ahead_limit == 0.
 
