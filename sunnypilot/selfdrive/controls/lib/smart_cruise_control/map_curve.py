@@ -187,12 +187,19 @@ MAP_SHARP_K20 = float(os.getenv("MC_MAP_SHARP_K20", "1"))
 # (real/40 m up to 3.6x at p90): plan those for the 20 m sharp speed with only the small DV_FIX camera allowance
 MAP_SHORT_RATIO = float(os.getenv("MC_MAP_SHORT_RATIO", "2.0"))
 MAP_MID_K20 = float(os.getenv("MC_MAP_MID_K20", "0.7"))   # plan for max(40 m, 0.7 x 20 m): keeps the median, trims the tail
-MAP_CORR_DECEL = float(os.getenv("MC_MAP_CORR_DECEL", "1.0"))   # m/s^2 late correction allowed if the bend is sharp
+# LOCAL PATCH (2026-12-14): 1.0 -> 0.0 with the per-bend margins (MAP_CONF). The allowance planned faster than the
+# sharp end, counting on the camera to correct at 1.0 m/s^2 from MAP_CAM_T - but at 60 mph the camera picks a bend up
+# only ~60 m out and the correction came out at -1.5..-1.9 inside the bend (drive cb @29.2 km). The margin is the safety
+# now; the plan aims at it. 5 longest drives this week, every road as unrecorded: in-bend braking < -1.2 37 -> 19,
+# < -0.8 90 -> 58, curve speed +1.4 mph, 0 over the table.
+MAP_CORR_DECEL = float(os.getenv("MC_MAP_CORR_DECEL", "0.0"))   # m/s^2 late correction allowed if the bend is sharp
 MAP_CAM_T = float(os.getenv("MC_MAP_CAM_T", "2.0"))             # s: camera decides this close on map-only bends
 # stock SCC-Vision joining on map-only bends: its predicted lateral accel spikes 2-3x close in (drive cb: 4.4 on a bend
 # driven at 1.5) and braked -1.8 down to 33 mph where the map + own camera net had it right. Same margin as on recorded road.
 WITH_STOCK_MARGIN_V2 = float(os.getenv("MC_WITH_STOCK_MARGIN_V2", "0.5"))
-MAP_ONLY_CAP_V2 = float(os.getenv("MC_MAP_ONLY_CAP_V2", "2.1"))  # m/s^2 cornering cap on map-only bends (Matt drives 2.0-2.3; 2.2 let 3 short sharp bends reach 2.7 in sims)
+# LOCAL PATCH (2026-12-14, Matt: "rather take a corner with firmer steering than sudden braking"): steer first - map-only
+# bends use the car's steering ceiling (A_CEIL 2.2-2.5 via a_lat_at) instead of a 2.1 cap (was 2.1).
+MAP_ONLY_CAP_V2 = float(os.getenv("MC_MAP_ONLY_CAP_V2", "9.0"))  # m/s^2 cornering cap on map-only bends (Matt drives 2.0-2.3; 2.2 let 3 short sharp bends reach 2.7 in sims)
 SNAP_OK_M, GPS_ACC_OK, FIX_MAX_AGE = 15.0, 15.0, 1.5
 # LOCAL PATCH (2026-12-14, Matt: unfamiliar roads all over eastern NY - "smooth and controlled but not slow"; Route 22
 # Petersburgh planned ~47 mph for R450 bends). Per-bend map confidence instead of one margin (MAP_SHARP_Q 1.45 + the
@@ -211,7 +218,7 @@ def _margins():
   if _MARGINS is None:
     import json
     try:
-      with open(os.getenv("MC_MAP_MARGINS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "map_margins.json"))) as f:
+      with open(os.getenv("SP_MAP_MARGINS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "map_margins.json"))) as f:
         _MARGINS = json.load(f)
     except (OSError, ValueError):
       _MARGINS = {}
