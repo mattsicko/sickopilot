@@ -121,6 +121,18 @@ MEM_SHARP = float(os.getenv("MC_MEM_SHARP", "1.10"))
 MEM_GENTLE = 1.05
 MID_MEM_NOBOOST = os.getenv("MC_MID_MEM_NOBOOST", "1") == "1"   # recorded bend: camera net unboosted, plan limits (2026-12-05)
 MEM_PLAN_SHARP = os.getenv("MC_MEM_PLAN_SHARP", "1") == "1"     # recorded road: plan for the sharp speed (2026-12-05)
+# LOCAL PATCH (2026-12-14, Matt: "slows much more than the planned turn speed, as I've already started the turn"):
+# on bends measured on CAM_MEM_MIN_PASSES+ drives, the camera's last-1.5 s reading may lower the bend's planned speed by
+# at most MEM_NEAR_FLOOR unless it sees clearly more bend than recorded (> CAM_MEM_TRUST x) - drive de West Sand Lake:
+# 42.8 -> 37.5 mph target cut at turn-in on a 3-drive bend (camera reads ~6% sharp at 1 s on average, more on some).
+# LOCAL PATCH (2026-12-14, Matt: "brake gradually into the turn, but not from a super long distance; coast into the
+# turn to drop some speed whenever possible"): once a bend ahead needs >= COAST_START m/s^2 of slowing and is within
+# COAST_T_MAX s, lift off (the car's own coasting decel, a_coast from the planner incl. slope) - gentle brakes only
+# for whatever coasting can't do; firmer needs still start braking at START_DECEL, jerk limited, as before.
+COAST_START = float(os.getenv("MC_COAST_START", "0.30"))
+COAST_T_MAX = float(os.getenv("MC_COAST_T_MAX", "6.0"))   # Matt: 10 s before the turn is excessive
+A_COAST_DEFAULT = -0.35
+MEM_NEAR_FLOOR = float(os.getenv("MC_MEM_NEAR_FLOOR", "0.95"))
 MEM_WITH_STOCK_MARGIN = 0.5               # recorded road: stock joins only if the camera sees clearly more than recorded
 SOURCE_FILE = os.getenv("SP_ROAD_SOURCE_FILE", "/dev/shm/sp_road_source")   # read by the driving-screen indicator
 SOURCE_HOLD_S = 1.0
@@ -181,6 +193,8 @@ class MapCurve:
     self.braking = False
     self.exiting = False
     self.why = "init"
+    self.coasting = False
+    self.a_coast = A_COAST_DEFAULT   # set by the planner each cycle (lift-off decel incl. slope)
     self._odo = 0.0
     self._road = None             # (odo_at_fix, s, k_sharp, k_gentle, path_len, ended_at_junction, snap_dist, mono_t)
     self.with_stock = False
@@ -285,7 +299,7 @@ class MapCurve:
     self._road = road
 
   def reset(self, a_ego=0.0):
-    self.active = self.braking = self.exiting = False
+    self.active = self.braking = self.exiting = self.coasting = False
     self.a_cmd = a_ego
     self.output_v_target = V_CRUISE_UNSET
     self.output_a_target = a_ego
@@ -381,7 +395,10 @@ class MapCurve:
         near = (d < v_ego * NEAR_T) | (v2 & (d < v_ego * MAP_CAM_T))
         if near.any() and len(cam_d):
           kc = np.interp(d[near], cam_d, cam_k) * np.where(v2[near], self._cam_scale(d[near] / max(v_ego, 1.0)), 1.0)
-          v_allow[near] = np.minimum(v_gentle[near], curve_speed(kc, 0.0, cap_pts[near]))
+          vc = curve_speed(kc, 0.0, cap_pts[near])
+          ms = road[9][sel][near] if len(road) > 9 else np.zeros(int(near.sum()), dtype=bool)
+          vc = np.where(ms & (kc <= k_sharp[near] * CAM_MEM_TRUST), np.maximum(vc, v_sharp[near] * MEM_NEAR_FLOOR), vc)
+          v_allow[near] = np.minimum(v_gentle[near], vc)
         i = int(np.argmin(v_allow))
         dr = int(np.sign(k_dir[i])) if abs(k_dir[i]) > 1 / 2000 else 0
         if dr == 0 and len(cam_d) and cks is not None and len(cks) == len(cam_d):   # map ~straight there: ask the camera
@@ -500,6 +517,8 @@ class MapCurve:
       k_cam_at = np.interp(d[near], cam_d, cam_k_b) if len(cam_d) else np.zeros(near.sum())
       k_cam_at = k_cam_at * np.where(v2[near], self._cam_scale(d[near] / max(v_ego, 1.0)), 1.0)
       v_cam = curve_speed(k_cam_at, 0.0, cap_pts[near])
+      sure = mem_sure[near] & (k_cam_at <= k_sharp[near] * CAM_MEM_TRUST)   # well-known bend, camera roughly agrees
+      v_cam = np.where(sure, np.maximum(v_cam, v_sharp[near] * MEM_NEAR_FLOOR), v_cam)
       v_allow[near] = np.minimum(v_gentle[near], v_cam)      # camera decides within (or below) the range
     # camera's own near-range points (curves the map may lack) and the curvature being driven now
     cn = cam_t <= NEAR_T
@@ -538,28 +557,46 @@ class MapCurve:
     # after a sharp turn, so the car never sped back up. Only bends within braking reach count.
     in_reach = d <= v_ego * BRAKE_HORIZON_T + v_ego ** 2 / (2.0 * PLAN_DECEL)
     a_need = float(np.min(a_need_pts[in_reach])) if in_reach.any() else 0.0
+    # LOCAL PATCH (2026-12-14): which check asks for the braking (map_curve log 'lim', screen turn speed comparison)
+    lim = {"plan": a_need}
+    if in_reach.any():
+      ip = int(np.flatnonzero(in_reach)[np.argmin(a_need_pts[in_reach])])
+      lim["plan_d"], lim["plan_v"] = float(d[ip]), float(v_allow[ip])
     if cn.any():
       dc = np.maximum(cam_d[cn] - v_ego * REACT_T, d_floor)
-      a_need = min(a_need, float(np.min((v_cam_pts ** 2 - v_ego ** 2) / (2.0 * dc))))
+      lim["cam_near"] = float(np.min((v_cam_pts ** 2 - v_ego ** 2) / (2.0 * dc)))
+      a_need = min(a_need, lim["cam_near"])
+    lim["cam_mid"] = a_cam_mid
     a_need = min(a_need, a_cam_mid)
     if v_ego > v_now:
-      a_need = min(a_need, (v_now - v_ego) / 1.0)
+      lim["now"] = (v_now - v_ego) / 1.0
+      a_need = min(a_need, lim["now"])
+    self.limiter = min((k for k in ("plan", "cam_near", "cam_mid", "now") if k in lim), key=lambda k: lim[k])
+    self.lim_dbg = lim
     v_lim_now = float(min(np.min(np.sqrt(v_allow ** 2 + 2 * EXIT_DECEL * d_eff)), v_now, np.min(v_cam_pts)))
     v_hold = float(min(np.min(np.sqrt(v_allow ** 2 + 2 * EXIT_DECEL * np.maximum(d_eff - v_ego * HOLD_NEAR_T, 0.0))),
                        v_now, np.min(v_cam_pts))) if HOLD_FOR_BEND else V_CRUISE_UNSET
 
     holding = False
+    a_c = float(np.clip(self.a_coast, -0.6, -0.15))
+    coast_ok = (a_need < -COAST_START and lim.get("plan_d", 1e9) <= max(v_ego, 1.0) * COAST_T_MAX) or \
+               (self.coasting and a_need < -0.5 * COAST_START)
     if a_need < -START_DECEL or (self.braking and a_need < -STAY_DECEL):
-      self.braking, self.exiting = True, False
+      self.braking, self.exiting, self.coasting = True, False, False
       target_a = max(a_need, A_MIN)
     elif self.braking or self.exiting:
       # past the tightest point: ease back up toward the set speed (hold while the road still limits us)
-      self.braking = False
+      self.braking = self.coasting = False
       self.exiting = v_ego < v_cruise - 0.5
       target_a = float(np.clip((min(v_cruise, v_lim_now) - v_ego) / 2.0, 0.0, A_OUT)) if self.exiting else 0.0
+    elif coast_ok:
+      # lift off the gas into the bend; brake gently only for what coasting can't do
+      self.coasting = True
+      target_a = max(min(a_c, a_need), A_MIN)
     elif HOLD_FOR_BEND and v_hold < min(v_cruise, V_CRUISE_UNSET) - HOLD_MARGIN and v_hold < v_ego + A_OUT * 2.0:
       # a bend ahead limits how fast we may get: don't speed up past what lets us be at its speed HOLD_NEAR_T s before it
       holding = True
+      self.coasting = False
       target_a = float(np.clip((v_hold - v_ego) / 2.0, HOLD_MIN_A, A_OUT))
     else:
       self.why = "clear road"
@@ -572,10 +609,10 @@ class MapCurve:
       jerk_out = JERK_OUT_EXIT if (self.exiting and target_a >= 0.0 and self.a_cmd < 0.0) else JERK_OUT
       self.a_cmd = min(target_a, self.a_cmd + jerk_out * DT)
     self.active = True
-    self.why = "braking" if self.braking else ("exiting" if self.exiting else "holding")
+    self.why = "braking" if self.braking else ("exiting" if self.exiting else ("coasting" if self.coasting else "holding"))
     self.output_v_target = max(v_ego + self.a_cmd * 1.0, 0.0)
     self.output_a_target = self.a_cmd
-    if not self.braking and not self.exiting and not holding:
+    if not self.braking and not self.exiting and not holding and not self.coasting:
       self.active = False
       self.output_v_target = V_CRUISE_UNSET
     return True

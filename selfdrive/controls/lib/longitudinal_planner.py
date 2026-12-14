@@ -156,6 +156,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       accel_clip[1] = min(accel_clip[1], clipped_accel_coast_interp)
 
     # Get new v_cruise and a_desired from Smart Cruise Control and Speed Limit Assist
+    if getattr(self, "map_curve", None) is not None:   # LOCAL PATCH: lift-off decel (incl. slope) for coasting into bends
+      self.map_curve.a_coast = float(np.clip(accel_coast, -0.6, -0.15)) if accel_coast < 0 else -0.35
     v_cruise, self.a_desired = LongitudinalPlannerSP.update_targets(self, sm, self.v_desired_filter.x, self.a_desired, v_cruise)
 
     if force_slow_decel:
@@ -213,6 +215,18 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     elif self._lead_approach is not None:
       self._lead_approach.a_out = float(output_a_target)
       self._lead_approach.active = False
+
+    # LOCAL PATCH (sickopilot, 2026-12-14, Matt: curve slowing much more than the planned turn speed, mid-turn): curve
+    # speed (map_curve) braking reached the car diluted to ~2/3 through the MPC (it only gets a speed target + seed), so
+    # the car arrived fast and map_curve had to catch up hard while turning in (drive de: asked -0.6..-1.0, got -0.3..
+    # -0.64, then -2.3 asked at 20 m). While map_curve is braking and is the chosen target, apply its (jerk-limited)
+    # command; the MPC's own value still wins if it brakes harder (a car ahead).
+    mc = getattr(self, "map_curve", None)
+    if mode == 'acc' and not reset_state and mc is not None and mc.active and (mc.braking or getattr(mc, "coasting", False)) and \
+       mc.output_v_target <= self.output_v_target + 0.01 and mc.a_cmd < output_a_target:
+      output_a_target = float(mc.a_cmd)
+      self.v_desired_filter.x = v_ego
+      self.a_desired = output_a_target
 
     for idx in range(2):
       accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)
