@@ -96,7 +96,7 @@ DV_FIX = 1.0                              # m/s (~2 mph) max late correction we 
 NEAR_T = 1.5                              # s: camera curvature is trusted this close
 PLAN_DECEL = 0.8                          # m/s^2 nominal braking profile toward a curve
 REACT_T = 0.8          # 2026-12-14 (was 0.5): Matt finishes slowing 0.5-1.2 s before the tightest point (1362 manual turns)
-A_MIN, A_OUT = -2.5, 0.8   # A_OUT 0.6 -> 0.8 (2026-12-14): Matt's exits peak +0.45..+0.87
+A_MIN, A_OUT = -2.5, 0.6   # 0.8 tried 2026-12-14: same-curve sims vs 233 Matt turns gave +0.79 vs his +0.39 (p75 +0.61)
 JERK_IN, JERK_IN_URGENT, JERK_OUT = 0.6, 1.5, 0.8   # JERK_OUT 0.5 -> 0.8: back on the gas ~1 s after the apex like Matt
 # recorded road: camera within this x the measured bend -> 1.5-4 s camera net uses the camera/memory average (2026-12-04).
 # 1.5 (ON since the pass-count gate below): Best Road turn-in braking -1.56 -> -1.16. Without the gate, test drive b0
