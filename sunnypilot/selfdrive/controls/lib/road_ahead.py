@@ -435,6 +435,44 @@ class RoadAhead:
   def _line_quality(s, path, d, pcls):
     """LOCAL PATCH (2026-12-14): how trustworthy the map line is around each path point (map_curve per-bend margin,
     ~/homelab/mapcal/rt/confidence.py). Per point: road class, median map-point spacing within +-60 m, map points
+    within +-80 m, zig-zag share (turning the 'wrong' way within +-80 m). None if unavailable.
+    2026-12-15: vectorised (the per-point loop took 10-70 ms per GPS fix on a desktop CPU and starved plannerd ->
+    'communication issue'); identical results, _line_quality_slow kept for the test."""
+    if pcls is None or len(d) < 3:
+      return None
+    s = np.asarray(s, dtype=float)
+    n = len(s)
+    cls = np.asarray(pcls)[np.minimum(np.searchsorted(d, s), len(pcls) - 1)].astype(np.int16)
+    # spacing: median gap between the map points within +-60 m (points are contiguous since d is increasing)
+    lo6 = np.searchsorted(d, s - 60.0, side="left"); hi6 = np.searchsorted(d, s + 60.0, side="right")
+    ng = hi6 - lo6 - 1                                # gaps inside the window
+    gaps = np.diff(d)
+    sp = np.full(n, 50.0)
+    has = ng >= 1
+    if has.any():
+      W = int(ng[has].max())
+      idx = lo6[:, None] + np.arange(W)[None, :]
+      valid = np.arange(W)[None, :] < ng[:, None]
+      g = np.where(valid, gaps[np.minimum(idx, len(gaps) - 1)], np.nan)
+      sp[has] = np.nanmedian(g[has], axis=1)
+    lo8 = np.searchsorted(d, s - 80.0, side="left"); hi8 = np.searchsorted(d, s + 80.0, side="right")
+    npts = (hi8 - lo8).astype(np.int32)
+    # zig-zag: turns at inner map points within +-80 m; share of turning against the main direction
+    h = np.unwrap(np.arctan2(np.diff(path[:, 0]), np.diff(path[:, 1])))
+    t = np.diff(h)
+    dv = d[1:-1]
+    c_t = np.r_[0.0, np.cumsum(t)]; c_a = np.r_[0.0, np.cumsum(np.abs(t))]
+    c_p = np.r_[0.0, np.cumsum(np.where(t > 0, t, 0.0))]; c_n = np.r_[0.0, np.cumsum(np.where(t < 0, -t, 0.0))]
+    a0 = np.searchsorted(dv, s - 80.0, side="left"); a1 = np.searchsorted(dv, s + 80.0, side="right")
+    tot = c_a[a1] - c_a[a0]; net = c_t[a1] - c_t[a0]
+    wrong = np.where(net < 0, c_p[a1] - c_p[a0], c_n[a1] - c_n[a0])   # main = sign(net), 0 counts as left (+1)
+    zig = np.where(tot > 0, wrong / np.where(tot > 0, tot, 1.0), 0.0)
+    return dict(cls=cls, sp=sp, npts=npts, zig=zig)
+
+  @staticmethod
+  def _line_quality_slow(s, path, d, pcls):
+    """LOCAL PATCH (2026-12-14): how trustworthy the map line is around each path point (map_curve per-bend margin,
+    ~/homelab/mapcal/rt/confidence.py). Per point: road class, median map-point spacing within +-60 m, map points
     within +-80 m, zig-zag share (turning the 'wrong' way within +-80 m). None if unavailable."""
     if pcls is None or len(d) < 3:
       return None

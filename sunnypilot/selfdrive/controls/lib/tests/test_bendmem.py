@@ -82,3 +82,21 @@ def test_consensus_drops_lone_merge():
   tr = [(f"s{i}", _line_track(133.0, 1 / 86)) for i in range(4)] + [("one", _line_track(115.0, 1 / 86, v=8.0, n=30, off_m=1.0))]
   p, _ = _write(tr)
   assert np.nanmax(RA.BendMemory(path=p).lookup(road["lat"][:40], road["lon"][:40], road["hdg"][:40])) > 1 / 100
+
+
+def test_line_quality_vectorised_equals_loop():
+  rng = np.random.default_rng(1)
+  for trial in range(200):
+    m = int(rng.integers(3, 200))
+    step = float(rng.choice([0.5, 4.0, 25.0, 60.0]))
+    d = np.r_[0, np.cumsum(rng.uniform(0.06, 2 * step, m - 1))]
+    ang = np.cumsum(rng.normal(0, 0.05 if trial % 2 else 0.5, m))
+    path = np.c_[np.r_[0, np.cumsum(np.diff(d) * np.sin(ang[:-1]))], np.r_[0, np.cumsum(np.diff(d) * np.cos(ang[:-1]))]]
+    if trial % 7 == 0:
+      path[:, 0] = 0.0
+    s = np.arange(0, d[-1], 5.0)
+    pcls = rng.integers(2, 6, m)
+    a = RA.RoadAhead._line_quality(s, path, d, pcls)
+    b = RA.RoadAhead._line_quality_slow(s, path, d, pcls)
+    for k in b:
+      assert np.allclose(a[k], b[k], atol=1e-9), (trial, k)

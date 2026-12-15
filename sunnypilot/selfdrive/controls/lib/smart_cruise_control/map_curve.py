@@ -427,14 +427,16 @@ class MapCurve:
   def _inbend_envelope(d, v_allow, k):
     """highest speed at each point that still reaches every later point's allowed speed when only INBEND_DECEL can be
     shed while cornering (and any amount on straights)"""
-    v_env = np.array(v_allow, dtype=float)
-    ds = np.diff(d)
     # below v_c = sqrt(INBEND_ALAT / k) the car isn't really cornering and may slow freely; above it only INBEND_DECEL
-    v_c2 = INBEND_ALAT / np.maximum(np.asarray(k, dtype=float), 1e-6)
-    for i in range(len(d) - 2, -1, -1):
-      vn2 = max(v_env[i + 1] ** 2, v_c2[i])
-      v_env[i] = min(v_env[i], float(np.sqrt(vn2 + 2.0 * INBEND_DECEL * ds[i])))
-    return v_env
+    # (plain Python floats: runs every planner cycle, numpy scalar math in this loop cost ~10x more)
+    w = (np.asarray(v_allow, dtype=float) ** 2).tolist()
+    v_c2 = (INBEND_ALAT / np.maximum(np.asarray(k, dtype=float), 1e-6)).tolist()
+    b2 = (2.0 * INBEND_DECEL * np.diff(d)).tolist()
+    for i in range(len(w) - 2, -1, -1):
+      wi = max(w[i + 1], v_c2[i]) + b2[i]
+      if wi < w[i]:
+        w[i] = wi
+    return np.sqrt(np.array(w))
 
   @staticmethod
   def _plan(k_sharp, k_gentle, mem, hwy, v_ego, short=None, a_steer=None):
