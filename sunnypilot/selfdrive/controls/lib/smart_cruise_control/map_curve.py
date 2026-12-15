@@ -95,7 +95,7 @@ GENTLE_RATIO = 1.9
 DV_FIX = 1.0                              # m/s (~2 mph) max late correction we plan to leave for the camera
 NEAR_T = 1.5                              # s: camera curvature is trusted this close
 PLAN_DECEL = 0.8                          # m/s^2 nominal braking profile toward a curve
-REACT_T = 0.8          # 2026-12-14 (was 0.5): Matt finishes slowing 0.5-1.2 s before the tightest point (1362 manual turns)
+REACT_T = float(os.getenv("MC_REACT_T", "0.8"))          # 2026-12-14 (was 0.5): Matt finishes slowing 0.5-1.2 s before the tightest point (1362 manual turns)
 A_MIN, A_OUT = -2.5, 0.6   # 0.8 tried 2026-12-14: same-curve sims vs 233 Matt turns gave +0.79 vs his +0.39 (p75 +0.61)
 JERK_IN, JERK_IN_URGENT, JERK_OUT = 0.6, 1.5, 0.8   # JERK_OUT 0.5 -> 0.8: back on the gas ~1 s after the apex like Matt
 # recorded road: camera within this x the measured bend -> 1.5-4 s camera net uses the camera/memory average (2026-12-04).
@@ -124,7 +124,7 @@ CAM_BLEND_T = float(os.getenv("MC_CAM_BLEND_T", "4.0"))
 CAM_BLEND_DOWN = os.getenv("MC_CAM_BLEND_DOWN", "1") == "1"
 STAY_DECEL = 0.05                         # m/s^2: keep braking only while at least this much is still needed (2026-12-04)
 BRAKE_HORIZON_T = 8.0                     # s: bends farther than this + a PLAN_DECEL stop never ask for braking (2026-12-04)
-START_DECEL = 0.6                         # m/s^2 needed before we start acting (no long drawn-out slowdowns)
+START_DECEL = float(os.getenv("MC_START_DECEL", "0.4"))                         # m/s^2 needed before we start acting (0.6 -> 0.4 2026-12-15: start gentler, earlier)
 # camera mid range (NEAR_T..MID_T s): it sees bends gentler the further out they are, so scale it up (as curve_learned)
 MID_T = 4.0
 ANTICIPATE_T = [0.0, 2.0, 4.0]
@@ -154,7 +154,7 @@ SOURCE_HOLD_S = 1.0
 TURN_FILE = os.getenv("SP_TURN_SPEED_FILE", "/dev/shm/sp_turn_speed")        # planned speed for the turn ahead (m/s)
 TURN_LOOK_T, TURN_LOOK_MIN = 8.0, 120.0   # s / m ahead the driving-screen turn speed covers
 WITH_STOCK_MARGIN = -0.3                  # m/s^2: camera predicts this much more lateral accel than the map -> stock too
-EXIT_DECEL = 0.4                          # m/s^2: don't speed up more than could be gently shed before the next bend
+EXIT_DECEL = float(os.getenv("MC_EXIT_DECEL", "0.25"))                          # m/s^2: don't speed up more than could be gently shed before the next bend (0.4 -> 0.25 2026-12-15)
 # LOCAL PATCH (2026-12-06, drive be flag 1, West Sand Lake Rd R190, 10-drive memory): below START_DECEL the controller
 # said "clear road" and put no cap on speeding up, so speed-limit assist accelerated (+0.7, 44 -> 50 mph) into a known
 # bend and the car then braked -2.1 inside it. Now, on the open road too, never accelerate past what could be shed at
@@ -192,11 +192,20 @@ MAP_MID_K20 = float(os.getenv("MC_MAP_MID_K20", "0.7"))   # plan for max(40 m, 0
 # only ~60 m out and the correction came out at -1.5..-1.9 inside the bend (drive cb @29.2 km). The margin is the safety
 # now; the plan aims at it. 5 longest drives this week, every road as unrecorded: in-bend braking < -1.2 37 -> 19,
 # < -0.8 90 -> 58, curve speed +1.4 mph, 0 over the table.
+# LOCAL PATCH (2026-12-15, Matt: minimal braking inside turns): plan the slow-down for a bend so it is done before
+# the bends in front of it. Backward pass over the plan: while cornering (lateral accel > INBEND_ALAT at the speed
+# carried) only INBEND_DECEL may be shed, so a sharper bend right after a gentler one is braked for before the first.
+# The extra early braking this asks for is capped at INBEND_PRE_MAX (when already late, the normal plan decides).
+INBEND_DECEL = float(os.getenv("MC_INBEND_DECEL", "0.3"))    # m/s^2 allowed while cornering; 0 = rule off
+INBEND_ALAT = float(os.getenv("MC_INBEND_ALAT", "1.2"))      # m/s^2: counts as cornering
+INBEND_PRE_MAX = float(os.getenv("MC_INBEND_PRE_MAX", "1.0"))  # m/s^2: most early braking the rule may ask for
+INBEND_PRE_T = float(os.getenv("MC_INBEND_PRE_T", "0.7"))   # s: the early plan aims to be at speed this much sooner
 MAP_CORR_DECEL = float(os.getenv("MC_MAP_CORR_DECEL", "0.0"))   # m/s^2 late correction allowed if the bend is sharp
 MAP_CAM_T = float(os.getenv("MC_MAP_CAM_T", "2.0"))             # s: camera decides this close on map-only bends
 # stock SCC-Vision joining on map-only bends: its predicted lateral accel spikes 2-3x close in (drive cb: 4.4 on a bend
 # driven at 1.5) and braked -1.8 down to 33 mph where the map + own camera net had it right. Same margin as on recorded road.
-WITH_STOCK_MARGIN_V2 = float(os.getenv("MC_WITH_STOCK_MARGIN_V2", "0.5"))
+# 2026-12-15: 1.0 (stock joined too easily on traced roads and braked inside bends; 5-drive sim: hard braking 18 -> 7)
+WITH_STOCK_MARGIN_V2 = float(os.getenv("MC_WITH_STOCK_MARGIN_V2", "1.0"))
 # LOCAL PATCH (2026-12-14, Matt: "rather take a corner with firmer steering than sudden braking"): steer first - map-only
 # bends use the car's steering ceiling (A_CEIL 2.2-2.5 via a_lat_at) instead of a 2.1 cap (was 2.1).
 MAP_ONLY_CAP_V2 = float(os.getenv("MC_MAP_ONLY_CAP_V2", "9.0"))  # m/s^2 cornering cap on map-only bends (Matt drives 2.0-2.3; 2.2 let 3 short sharp bends reach 2.7 in sims)
@@ -209,7 +218,8 @@ SNAP_OK_M, GPS_ACC_OK, FIX_MAX_AGE = 15.0, 15.0, 1.5
 # clean state/county lines, ~x1.3-1.4 on town roads, x2-5 on sparse / zig-zag / short-tight ones. Only OSM-line
 # features: works in any state. MC_MAP_CONF=0 -> the previous rule.
 MAP_CONF = os.getenv("MC_MAP_CONF", "1") == "1"
-MAP_CONF_MID_K20 = float(os.getenv("MC_MAP_CONF_MID_K20", "0.0"))   # mid plan from the 40 m reading alone on trusted lines
+MAP_CONF_MID_K20 = float(os.getenv("MC_MAP_CONF_MID_K20", "0.0"))
+TRACED_READ = os.getenv("MC_TRACED_READ", "1") == "1"   # mid plan from the 40 m reading alone on trusted lines
 _MARGINS = None
 
 
@@ -279,7 +289,7 @@ class MapCurve:
   def _road_ahead(self):
     if self._ra is None:
       from openpilot.sunnypilot.selfdrive.controls.lib.road_ahead import RoadAhead
-      self._ra = RoadAhead(smooth_m=20.0, extra_smooth=(40.0, 50.0, HWY_SMOOTH_M))
+      self._ra = RoadAhead(smooth_m=20.0, extra_smooth=(30.0, 40.0, 50.0, HWY_SMOOTH_M))
     return self._ra
 
   def _compute(self, lat, lon, bearing, odo_fix, t_fix):
@@ -312,6 +322,16 @@ class MapCurve:
         ok = np.isfinite(mg)
         k_sharp = np.where(ok, k40 * np.nan_to_num(mg, nan=1.0), k_sharp)
         k_gentle = np.where(ok, np.maximum(k40, MAP_CONF_MID_K20 * np.abs(k20)) * MAP_GENTLE_Q, k_gentle)
+        # LOCAL PATCH (2026-12-15): LiDAR-traced lines are already smooth - read over TRACED_READ_M (30 m; 40 m
+        # smoothed them twice: 1830 recorded bends on traced roads, within 20%: 40 m 77%, 30 m 80%; too gentle 17 -> 11%)
+        # with their own margin per class (map_margins.json _traced_<cls>, 88th percentile of real/traced)
+        tr = lq.get("traced")
+        if TRACED_READ and tr is not None and len(tr) == len(s) and np.any(tr):
+          kt = np.abs(np.asarray(ra.k_extra.get(30.0, k40), dtype=float))
+          mt = np.array([_margins().get(f"_traced_{int(c)}", _margins().get("_traced_global", 1.25)) for c in lq["cls"]])
+          k_sharp = np.where(tr, kt * mt, k_sharp)
+          k_gentle = np.where(tr, kt * MAP_GENTLE_Q, k_gentle)
+          short = np.where(tr, False, short)
     else:
       k_sharp = np.maximum(np.abs(k20), np.abs(k50)) * SHARP_MARGIN
       k_gentle = np.abs(k20) / GENTLE_RATIO
@@ -402,6 +422,19 @@ class MapCurve:
         self._source_written = self.source
       except OSError:
         pass
+
+  @staticmethod
+  def _inbend_envelope(d, v_allow, k):
+    """highest speed at each point that still reaches every later point's allowed speed when only INBEND_DECEL can be
+    shed while cornering (and any amount on straights)"""
+    v_env = np.array(v_allow, dtype=float)
+    ds = np.diff(d)
+    # below v_c = sqrt(INBEND_ALAT / k) the car isn't really cornering and may slow freely; above it only INBEND_DECEL
+    v_c2 = INBEND_ALAT / np.maximum(np.asarray(k, dtype=float), 1e-6)
+    for i in range(len(d) - 2, -1, -1):
+      vn2 = max(v_env[i + 1] ** 2, v_c2[i])
+      v_env[i] = min(v_env[i], float(np.sqrt(vn2 + 2.0 * INBEND_DECEL * ds[i])))
+    return v_env
 
   @staticmethod
   def _plan(k_sharp, k_gentle, mem, hwy, v_ego, short=None, a_steer=None):
@@ -647,10 +680,17 @@ class MapCurve:
     d_floor = max(v_ego * 1.0, 1.0)
     d_eff = np.maximum(d - v_ego * REACT_T, d_floor)
     a_need_pts = (v_allow ** 2 - v_ego ** 2) / (2.0 * d_eff)
+    a_env = 0.0
+    if INBEND_DECEL > 0.0 and len(d) > 2:
+      v_env = self._inbend_envelope(d, v_allow, 0.5 * (k_sharp + k_gentle))
+      d_pre = np.maximum(d - v_ego * (REACT_T + INBEND_PRE_T), d_floor)
+      a_env = float(np.min(((v_env ** 2 - v_ego ** 2) / (2.0 * d_pre))[d <= v_ego * BRAKE_HORIZON_T + v_ego ** 2 / (2.0 * PLAN_DECEL)]))
     # LOCAL PATCH (2026-12-04, Best Road): a slow bend far down the road (1-2 km) used to keep "braking" alive at -0.01
     # after a sharp turn, so the car never sped back up. Only bends within braking reach count.
     in_reach = d <= v_ego * BRAKE_HORIZON_T + v_ego ** 2 / (2.0 * PLAN_DECEL)
     a_need = float(np.min(a_need_pts[in_reach])) if in_reach.any() else 0.0
+    if a_env < a_need:   # finish slowing before the bends in front of the slow one (capped, see INBEND_PRE_MAX)
+      a_need = min(a_need, max(a_env, -INBEND_PRE_MAX))
     # LOCAL PATCH (2026-12-14): which check asks for the braking (map_curve log 'lim', screen turn speed comparison)
     lim = {"plan": a_need}
     if in_reach.any():

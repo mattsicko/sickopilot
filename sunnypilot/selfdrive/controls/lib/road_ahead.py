@@ -29,6 +29,7 @@ LINK = 6
 SNAP_MAX_M = 25.0
 SNAP_HEADING_DEG = 40.0
 JOIN_M = 4.0                 # polyline ends closer than this are connected
+TRACED_SPACING_M = 6.0       # lines with points closer than this (median) are LiDAR-traced (2026-12-15)
 STEP_M = 5.0
 SMOOTH_M = 30.0              # curvature smoothing window (tuned on drive logs)
 
@@ -324,6 +325,12 @@ class RoadAhead:
     lines = self.tiles.around(lat, lon, 2.2 * self.horizon_m)
     self._local = (lat, lon, [self._xy(p, lat, lon) for _, p in lines])
     self._cls = [c for c, _ in lines]
+    # LOCAL PATCH (2026-12-15): LiDAR-traced lines (~/homelab/mapcal/sat/area_build.py) have a point every ~4 m and
+    # are already smooth; map (OSM) lines have points every 20-50 m. Recognised by spacing, no file-format change.
+    self._traced = []
+    for l in self._local[2]:
+      seg = np.hypot(*np.diff(l, axis=0).T) if len(l) > 1 else np.zeros(0)
+      self._traced.append(bool(len(l) >= 20 and np.median(seg) < TRACED_SPACING_M))
     self._ends = None
     self._last_line = None
 
@@ -380,6 +387,7 @@ class RoadAhead:
     else:
       pts.extend(l[si::-1])
     vcls = [self._cls[li]] * len(pts)   # road class of each path point (map line quality features)
+    vtr = [self._traced[li] if li < len(getattr(self, "_traced", [])) else False] * len(pts)
     total = float(np.sum(np.hypot(*np.diff(np.array(pts), axis=0).T))) if len(pts) > 1 else 0.0
     cur_li = li
     visited = {li}
@@ -417,8 +425,10 @@ class RoadAhead:
       total += float(np.sum(np.hypot(*np.diff(np.vstack([pts[-1], seg]), axis=0).T)))
       pts.extend(seg)
       vcls.extend([self._cls[cj]] * len(seg))
+      vtr.extend([self._traced[cj] if cj < len(getattr(self, "_traced", [])) else False] * len(seg))
       cur_li = cj
     self._path_cls = np.array(vcls)
+    self._path_tr = np.array(vtr, dtype=bool)
     return np.array(pts)
 
   @staticmethod
@@ -472,6 +482,7 @@ class RoadAhead:
     keep = np.r_[True, seg > 0.05]
     path = path[keep]
     pcls = self._path_cls[keep] if getattr(self, "_path_cls", None) is not None and len(self._path_cls) == len(keep) else None
+    ptr = self._path_tr[keep] if getattr(self, "_path_tr", None) is not None and len(self._path_tr) == len(keep) else None
     d = np.r_[0, np.cumsum(np.hypot(*np.diff(path, axis=0).T))]
     if d[-1] < 3 * STEP_M:
       return None
@@ -489,6 +500,9 @@ class RoadAhead:
     k = smooth(self.smooth_m)
     self.k_extra = {wd: smooth(wd) for wd in self.extra_smooth}
     self.line_q = self._line_quality(s, path, d, pcls)
+    if self.line_q is not None:
+      self.line_q["traced"] = (ptr[np.clip(np.searchsorted(d, s), 0, len(ptr) - 1)] if ptr is not None
+                               else np.zeros(len(s), dtype=bool))
     # remembered bends along the path (from your own drives)
     self.k_mem = None
     self.n_mem = None             # number of separate drives behind each k_mem reading
