@@ -31,6 +31,11 @@ _A_TOTAL_MAX_V = [1.7, 3.2]
 _A_TOTAL_MAX_BP = [20., 40.]
 
 
+POST_TURN_S = float(os.getenv("SP_POST_TURN_S", "8.0"))
+POST_TURN_A_MAX = float(os.getenv("SP_POST_TURN_A_MAX", "0.6"))
+POST_TURN_JERK = float(os.getenv("SP_POST_TURN_JERK", "0.5"))
+
+
 def get_max_accel(v_ego):
   return np.interp(v_ego, A_CRUISE_MAX_BP, A_CRUISE_MAX_VALS)
 
@@ -236,6 +241,23 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       output_a_target = float(mc.a_cmd)
       self.v_desired_filter.x = v_ego
       self.a_desired = output_a_target
+
+    # LOCAL PATCH (sickopilot, 2026-12-20, Matt: the car downshifts, revs and surges out of some turns): for
+    # POST_TURN_S after a turn (cornering, or curve speed braking / easing out) the cruise acceleration is capped at
+    # POST_TURN_A_MAX and may only grow by POST_TURN_JERK m/s^3 - also once normal cruise takes back over toward the set speed.
+    if mode == 'acc' and not reset_state:
+      now_t = time.monotonic()
+      try:
+        a_lat_now = abs(float(sm['controlsState'].curvature)) * v_ego ** 2
+      except Exception:
+        a_lat_now = 0.0
+      if a_lat_now > 1.2 or (mc is not None and mc.active and (mc.braking or getattr(mc, "exiting", False) or getattr(mc, "coasting", False))):
+        self._post_turn_t = now_t
+      if now_t - getattr(self, "_post_turn_t", -1e9) < POST_TURN_S:
+        accel_clip[1] = min(accel_clip[1], POST_TURN_A_MAX)
+        prev_out = float(getattr(self, "output_a_target", 0.0))
+        if output_a_target > max(prev_out, 0.0):
+          output_a_target = min(output_a_target, max(prev_out, 0.0) + POST_TURN_JERK * self.dt)
 
     for idx in range(2):
       accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)

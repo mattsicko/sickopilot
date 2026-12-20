@@ -100,3 +100,22 @@ def test_line_quality_vectorised_equals_loop():
     b = RA.RoadAhead._line_quality_slow(s, path, d, pcls)
     for k in b:
       assert np.allclose(a[k], b[k], atol=1e-9), (trial, k)
+
+
+def test_memory_of_a_turn_off_the_road_is_ignored():
+  s = np.arange(0, 450, RA.STEP_M)
+  k_map = np.zeros(len(s))                              # straight road ahead
+  k_mem = np.full(len(s), 1 / 3000.0)
+  k_mem[(s > 200) & (s < 240)] = 1 / 40.0               # memory of a right turn you once made onto a side road here
+  rej = RA.RoadAhead._mem_off_road(k_mem, k_map)
+  assert rej[(s > 200) & (s < 240)].all()
+  assert not rej[s < 100].any()
+
+
+def test_memory_of_a_real_bend_is_kept_even_if_the_map_draws_it_badly():
+  s = np.arange(0, 450, RA.STEP_M)
+  k_mem = np.where((s > 200) & (s < 280), 1 / 80.0, 1 / 3000.0)   # real bend, 1 rad
+  k_map = np.where((s > 230) & (s < 260), 1 / 40.0, 0.0)          # map: same turn, drawn as a tight kink 20 m later
+  assert not RA.RoadAhead._mem_off_road(k_mem, k_map).any()
+  k_map2 = np.where((s > 190) & (s < 330), 1 / 250.0, 0.0)        # map: drawn far too gentle and long (0.56 rad)
+  assert not RA.RoadAhead._mem_off_road(k_mem, k_map2).any()

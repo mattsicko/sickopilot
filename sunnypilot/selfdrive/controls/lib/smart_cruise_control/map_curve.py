@@ -96,7 +96,7 @@ DV_FIX = 1.0                              # m/s (~2 mph) max late correction we 
 NEAR_T = 1.5                              # s: camera curvature is trusted this close
 PLAN_DECEL = 0.8                          # m/s^2 nominal braking profile toward a curve
 REACT_T = float(os.getenv("MC_REACT_T", "0.8"))          # 2026-12-14 (was 0.5): Matt finishes slowing 0.5-1.2 s before the tightest point (1362 manual turns)
-A_MIN, A_OUT = -2.5, 0.6   # 0.8 tried 2026-12-14: same-curve sims vs 233 Matt turns gave +0.79 vs his +0.39 (p75 +0.61)
+A_MIN, A_OUT = -2.5, float(os.getenv("MC_A_OUT", "0.5"))   # 0.6 -> 0.5 2026-12-20 (Matt: no downshift + surge out of turns);  # 0.8 tried 2026-12-14: same-curve sims vs 233 Matt turns gave +0.79 vs his +0.39 (p75 +0.61)
 JERK_IN, JERK_IN_URGENT, JERK_OUT = 0.6, 1.5, 0.8   # JERK_OUT 0.5 -> 0.8: back on the gas ~1 s after the apex like Matt
 # recorded road: camera within this x the measured bend -> 1.5-4 s camera net uses the camera/memory average (2026-12-04).
 # 1.5 (ON since the pass-count gate below): Best Road turn-in braking -1.56 -> -1.16. Without the gate, test drive b0
@@ -154,7 +154,7 @@ SOURCE_HOLD_S = 1.0
 TURN_FILE = os.getenv("SP_TURN_SPEED_FILE", "/dev/shm/sp_turn_speed")        # planned speed for the turn ahead (m/s)
 TURN_LOOK_T, TURN_LOOK_MIN = 8.0, 120.0   # s / m ahead the driving-screen turn speed covers
 WITH_STOCK_MARGIN = -0.3                  # m/s^2: camera predicts this much more lateral accel than the map -> stock too
-EXIT_DECEL = float(os.getenv("MC_EXIT_DECEL", "0.25"))                          # m/s^2: don't speed up more than could be gently shed before the next bend (0.4 -> 0.25 2026-12-15)
+EXIT_DECEL = float(os.getenv("MC_EXIT_DECEL", "0.6"))                          # m/s^2: don't speed up more than could be gently shed before the next bend (0.4 -> 0.25 2026-12-15 -> 0.6 2026-12-20: 0.25 held the speed down on straights)
 # LOCAL PATCH (2026-12-06, drive be flag 1, West Sand Lake Rd R190, 10-drive memory): below START_DECEL the controller
 # said "clear road" and put no cap on speeding up, so speed-limit assist accelerated (+0.7, 44 -> 50 mph) into a known
 # bend and the car then braked -2.1 inside it. Now, on the open road too, never accelerate past what could be shed at
@@ -170,7 +170,7 @@ HOLD_NEAR_T = float(os.getenv("MC_HOLD_NEAR_T", "3.0"))   # s
 HOLD_MIN_A = float(os.getenv("MC_HOLD_MIN_A", "0.0"))
 # past the tightest point the brake was released at JERK_OUT (0.5 m/s^3): from -2.1 that is 4 s of braking carried on
 # through the bend (drive be: 38 mph where 43-44 fit). Release faster once the road no longer asks for braking.
-JERK_OUT_EXIT = float(os.getenv("MC_JERK_OUT_EXIT", "1.0"))
+JERK_OUT_EXIT = float(os.getenv("MC_JERK_OUT_EXIT", "0.5"))   # 1.0 -> 0.5 2026-12-20: ease onto the gas (kickdown)
 # LOCAL PATCH (2026-12-08, Matt: "map-only turns much too slow"). Calibrated on 1731 back-road bends the comma drove 3+
 # times (map vs recorded sharpness, ~/homelab/mapcal): the old range (sharp = max(20 m, 50 m smoothing) x1.05, gentle =
 # 20 m / 1.9, cap 1.9) planned a median 84% of the right speed (9 mph slow, 20+ at p90; gentle bends 75%) because 20 m
@@ -196,10 +196,25 @@ MAP_MID_K20 = float(os.getenv("MC_MAP_MID_K20", "0.7"))   # plan for max(40 m, 0
 # the bends in front of it. Backward pass over the plan: while cornering (lateral accel > INBEND_ALAT at the speed
 # carried) only INBEND_DECEL may be shed, so a sharper bend right after a gentler one is braked for before the first.
 # The extra early braking this asks for is capped at INBEND_PRE_MAX (when already late, the normal plan decides).
-INBEND_DECEL = float(os.getenv("MC_INBEND_DECEL", "0.3"))    # m/s^2 allowed while cornering; 0 = rule off
+# 2026-12-20: off by default - it had the car at turn speed ~4.5 s before the apex on recorded roads (Matt: crawling
+# up to turns); the arrival lead (LEAD_*_T) below does its job.
+INBEND_DECEL = float(os.getenv("MC_INBEND_DECEL", "0.0"))    # m/s^2 allowed while cornering; 0 = rule off
 INBEND_ALAT = float(os.getenv("MC_INBEND_ALAT", "1.2"))      # m/s^2: counts as cornering
 INBEND_PRE_MAX = float(os.getenv("MC_INBEND_PRE_MAX", "1.0"))  # m/s^2: most early braking the rule may ask for
 INBEND_PRE_T = float(os.getenv("MC_INBEND_PRE_T", "0.7"))   # s: the early plan aims to be at speed this much sooner
+# LOCAL PATCH (2026-12-20, Matt): be at each bend's speed LEAD_REC_T s before it on recorded road, LEAD_MAP_T s on map-only
+# road - not much earlier (no crawling along the straight), not later (no braking in the turn). The extra early braking
+# this asks for beyond the REACT_T plan is capped at LEAD_PRE_MAX, so a late start never gets harsher than before.
+LEAD_REC_T = float(os.getenv("MC_LEAD_REC_T", "1.5"))
+LEAD_MAP_T = float(os.getenv("MC_LEAD_MAP_T", "2.5"))
+LEAD_PRE_MAX = float(os.getenv("MC_LEAD_PRE_MAX", "1.0"))
+# braking while already cornering (camera/plan correction mid-turn): at most MIDTURN_MAX m/s^2, gently ramped, unless
+# the turn needs more than MIDTURN_EMERG (then the normal limits apply)
+MIDTURN_ALAT = float(os.getenv("MC_MIDTURN_ALAT", "1.2"))
+MIDTURN_MAX = float(os.getenv("MC_MIDTURN_MAX", "1.0"))
+MIDTURN_EMERG = float(os.getenv("MC_MIDTURN_EMERG", "2.0"))
+# coasting into a bend: lift off only as much as needed (coasting harder than needed had the car crawl to the bend)
+COAST_EXACT = os.getenv("MC_COAST_EXACT", "1") == "1"
 MAP_CORR_DECEL = float(os.getenv("MC_MAP_CORR_DECEL", "0.0"))   # m/s^2 late correction allowed if the bend is sharp
 MAP_CAM_T = float(os.getenv("MC_MAP_CAM_T", "2.0"))             # s: camera decides this close on map-only bends
 # stock SCC-Vision joining on map-only bends: its predicted lateral accel spikes 2-3x close in (drive cb: 4.4 on a bend
@@ -693,8 +708,17 @@ class MapCurve:
     a_need = float(np.min(a_need_pts[in_reach])) if in_reach.any() else 0.0
     if a_env < a_need:   # finish slowing before the bends in front of the slow one (capped, see INBEND_PRE_MAX)
       a_need = min(a_need, max(a_env, -INBEND_PRE_MAX))
+    a_lead = None
+    if LEAD_PRE_MAX > 0.0 and in_reach.any():   # be at speed LEAD_*_T s before each point (capped extra braking)
+      lead = np.where(mem, LEAD_REC_T, LEAD_MAP_T)
+      d_lead = np.maximum(d - v_ego * lead, d_floor)
+      a_lead = float(np.min(((v_allow ** 2 - v_ego ** 2) / (2.0 * d_lead))[in_reach]))
+      if a_lead < a_need:
+        a_need = min(a_need, max(a_lead, -LEAD_PRE_MAX))
     # LOCAL PATCH (2026-12-14): which check asks for the braking (map_curve log 'lim', screen turn speed comparison)
     lim = {"plan": a_need}
+    if a_lead is not None:
+      lim["lead"] = a_lead
     if in_reach.any():
       ip = int(np.flatnonzero(in_reach)[np.argmin(a_need_pts[in_reach])])
       lim["plan_d"], lim["plan_v"] = float(d[ip]), float(v_allow[ip])
@@ -707,7 +731,7 @@ class MapCurve:
     if v_ego > v_now:
       lim["now"] = (v_now - v_ego) / 1.0
       a_need = min(a_need, lim["now"])
-    self.limiter = min((k for k in ("plan", "cam_near", "cam_mid", "now") if k in lim), key=lambda k: lim[k])
+    self.limiter = min((k for k in ("plan", "lead", "cam_near", "cam_mid", "now") if k in lim), key=lambda k: lim[k])
     self.lim_dbg = lim
     v_lim_now = float(min(np.min(np.sqrt(v_allow ** 2 + 2 * EXIT_DECEL * d_eff)), v_now, np.min(v_cam_pts)))
     v_hold = float(min(np.min(np.sqrt(v_allow ** 2 + 2 * EXIT_DECEL * np.maximum(d_eff - v_ego * HOLD_NEAR_T, 0.0))),
@@ -728,7 +752,7 @@ class MapCurve:
     elif coast_ok:
       # lift off the gas into the bend; brake gently only for what coasting can't do
       self.coasting = True
-      target_a = max(min(a_c, a_need), A_MIN)
+      target_a = max(a_need if COAST_EXACT else min(a_c, a_need), A_MIN)
     elif HOLD_FOR_BEND and v_hold < min(v_cruise, V_CRUISE_UNSET) - HOLD_MARGIN and v_hold < v_ego + A_OUT * 2.0:
       # a bend ahead limits how fast we may get: don't speed up past what lets us be at its speed HOLD_NEAR_T s before it
       holding = True
@@ -738,8 +762,11 @@ class MapCurve:
       self.why = "clear road"
       self.reset(a_ego); return True     # map in charge, nothing to do: stock vision stays replaced
 
+    cornering = abs(k_now) * v_ego ** 2 > MIDTURN_ALAT
+    if cornering and target_a < 0.0 and a_need > -MIDTURN_EMERG:
+      target_a = max(target_a, -MIDTURN_MAX)
     if target_a < self.a_cmd:
-      jerk = JERK_IN_URGENT if target_a < self.a_cmd - 0.5 else JERK_IN
+      jerk = JERK_IN_URGENT if (target_a < self.a_cmd - 0.5 and not (cornering and a_need > -MIDTURN_EMERG)) else JERK_IN
       self.a_cmd = max(target_a, self.a_cmd - jerk * DT)
     else:
       jerk_out = JERK_OUT_EXIT if (self.exiting and target_a >= 0.0 and self.a_cmd < 0.0) else JERK_OUT

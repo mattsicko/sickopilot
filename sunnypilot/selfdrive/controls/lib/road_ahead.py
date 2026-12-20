@@ -30,6 +30,17 @@ SNAP_MAX_M = 25.0
 SNAP_HEADING_DEG = 40.0
 JOIN_M = 4.0                 # polyline ends closer than this are connected
 TRACED_SPACING_M = 6.0       # lines with points closer than this (median) are LiDAR-traced (2026-12-15)
+# LOCAL PATCH (2026-12-20, Matt: slowed for exits / side roads he had turned onto before while going straight): a
+# remembered bend only counts where the road ahead turns too. A real bend turns the road by about the same angle on the
+# map however badly it is drawn; a turn you made off this road (exit ramp, side street) shows in the memory cells next to
+# the road but the road itself goes straight. Over +-MEM_CHECK_M the memory's total turn must be matched by at least
+# MEM_CHECK_RATIO of the map's (over a wider +-MEM_CHECK_MAP_M, drawing offsets), else the map is used there.
+MEM_MAP_CHECK = os.getenv("SP_MEM_MAP_CHECK", "1") == "1"
+MEM_CHECK_M, MEM_CHECK_MAP_M = 60.0, 90.0
+MEM_CHECK_MIN_RAD = float(os.getenv("SP_MEM_CHECK_MIN_RAD", "0.10"))
+MEM_CHECK_RATIO = float(os.getenv("SP_MEM_CHECK_RATIO", "0.4"))
+# highway forks: follow the branch that keeps the road's direction (Matt disengages to take an exit)
+HWY_FORK_CHORD_M = 150.0
 STEP_M = 5.0
 SMOOTH_M = 30.0              # curvature smoothing window (tuned on drive logs)
 
@@ -304,6 +315,7 @@ class RoadAhead:
     self.n_mem = None
     self.c_mem = None
     self.line_q = None            # map line quality per path point (_line_quality)
+    self.mem_rejected = None      # memory readings ignored: not a bend of this road (MEM_MAP_CHECK)
     self.available = self.tiles.db is not None
     self._local = None        # (lat0, lon0, [xy polylines]) cached around the car
     self._last_line = None    # (line index in local set, direction) of the previous match
@@ -416,6 +428,14 @@ class RoadAhead:
         hw = [c_ for c_ in cand if self._cls[c_[1]] in HIGHWAY and c_[0] <= math.radians(75)]
         if hw:
           cand = hw
+        if len(cand) > 1:   # a fork: the branch whose direction ~HWY_FORK_CHORD_M on stays closest to the road's
+          def _keeps(c_):
+            cl_ = c_[2]
+            dd_ = np.r_[0, np.cumsum(np.hypot(*np.diff(cl_, axis=0).T))]
+            q = cl_[min(int(np.searchsorted(dd_, HWY_FORK_CHORD_M)), len(cl_) - 1)]
+            ch = math.atan2(q[0] - cl_[0][0], q[1] - cl_[0][1])
+            return abs((ch - hd + math.pi) % (2 * math.pi) - math.pi)
+          cand = [min(cand, key=_keeps)]
       turn, cj, cl = min(cand, key=lambda c: c[0])
       if turn > math.radians(75):      # only sharp turns left: road ends here (junction), stop
         self.ended_at_junction = True
@@ -497,6 +517,16 @@ class RoadAhead:
         zig[i] = 0.0
     return dict(cls=cls, sp=sp, npts=npts, zig=zig)
 
+  @staticmethod
+  def _mem_off_road(k_mem, k_map):
+    """True where the remembered bend is not a bend of the road ahead (see MEM_MAP_CHECK)"""
+    km = np.nan_to_num(np.abs(np.asarray(k_mem, dtype=float)))
+    kp = np.abs(np.asarray(k_map, dtype=float))
+    n1, n2 = int(round(MEM_CHECK_M / STEP_M)), int(round(MEM_CHECK_MAP_M / STEP_M))
+    h_mem = np.convolve(np.pad(km, n1), np.ones(2 * n1 + 1), mode="valid") * STEP_M
+    h_map = np.convolve(np.pad(kp, n2), np.ones(2 * n2 + 1), mode="valid") * STEP_M
+    return np.isfinite(np.asarray(k_mem, dtype=float)) & (h_mem > MEM_CHECK_MIN_RAD) & (h_map < MEM_CHECK_RATIO * h_mem)
+
   def update(self, lat, lon, bearing_deg):
     """Returns (s, k): distance ahead (m) and signed curvature (1/m, left positive) at STEP_M spacing, or None."""
     self.matched = False
@@ -552,6 +582,14 @@ class RoadAhead:
     if self.memory.available:
       self.k_mem, self.n_mem = self.memory.lookup(plat, plon, brg, with_passes=True)
       self.c_mem = self.memory.last_clean
+      if MEM_MAP_CHECK and self.k_mem is not None:
+        # highways are drawn as long straight pieces with small kinks: judge them on the longest smoothing
+        k_chk = self.k_extra[max(self.k_extra)] if (self.road_class in HIGHWAY and self.k_extra) else k
+        self.mem_rejected = self._mem_off_road(self.k_mem, k_chk)
+        if self.mem_rejected.any():
+          self.k_mem = np.where(self.mem_rejected, np.nan, self.k_mem)
+          self.n_mem = np.where(self.mem_rejected, 0, self.n_mem)
+          self.c_mem = np.where(self.mem_rejected, False, self.c_mem)
     # bends where steering ran out before: their own cornering limit (inf elsewhere)
     self.steer_limits.maybe_reload(time.monotonic())
     self.a_steer = self.steer_limits.lookup(plat, plon, brg)
