@@ -149,8 +149,8 @@ COAST_START = float(os.getenv("MC_COAST_START", "0.45"))  # 0.30 -> 0.45 2026-12
 # 0.2-0.4 m/s^2 for 8-18 s before bends. Where the bend that asks for the slowing is RECORDED (measured, no late
 # camera correction) start later and firmer; map-only bends keep a gentler start (the camera often finds them
 # sharper than the map, and a late start leaves that correction inside the bend).
-START_DECEL_REC = float(os.getenv("MC_START_DECEL_REC", "0.7"))   # < 0: same as START_DECEL
-COAST_START_REC = float(os.getenv("MC_COAST_START_REC", "0.55"))   # < 0: same as COAST_START
+START_DECEL_REC = float(os.getenv("MC_START_DECEL_REC", "-1"))   # < 0: same as START_DECEL. 0.7 -> off 2026-12-22: on drive 110 S-bends the late start left stock vision braking -1.6 in the bend
+COAST_START_REC = float(os.getenv("MC_COAST_START_REC", "-1"))   # < 0: same as COAST_START
 COAST_T_MAX = float(os.getenv("MC_COAST_T_MAX", "6.0"))   # Matt: 10 s before the turn is excessive
 A_COAST_DEFAULT = -0.35
 MEM_NEAR_FLOOR = float(os.getenv("MC_MEM_NEAR_FLOOR", "0.95"))
