@@ -93,7 +93,7 @@ def publish(onroad, nav):
     cc = messaging.new_message("carControl", valid=True); cc.carControl.longActive = True
     cc.carControl.actuators.accel = PEDAL_ACCEL; pm.send("carControl", cc)
   if DEMO:
-    lm = messaging.new_message("liveMapDataSP", valid=True); lm.liveMapDataSP.roadName = "Westminster Street"; pm.send("liveMapDataSP", lm)
+    lm = messaging.new_message("liveMapDataSP", valid=True); lm.liveMapDataSP.roadName = os.getenv("PREVIEW_ROAD", "Westminster Street"); pm.send("liveMapDataSP", lm)
   if nav:
     g = messaging.new_message("gpsLocationExternal", valid=True); gl = g.gpsLocationExternal
     gl.hasFix = True; gl.latitude, gl.longitude = ROUTE[2]; gl.speed = 13.4; gl.bearingDeg = bearing(ROUTE[2], ROUTE[3])

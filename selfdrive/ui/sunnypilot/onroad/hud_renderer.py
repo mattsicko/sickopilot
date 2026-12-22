@@ -14,6 +14,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.onroad.hud_renderer import HudRenderer, UI_CONFIG
 from openpilot.selfdrive.ui.sunnypilot.onroad.developer_ui import DeveloperUiRenderer
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.system.ui.lib.text_measure import measure_text_cached
 
 
 
@@ -88,6 +89,18 @@ class HudRendererSP(HudRenderer):
     if self._road_name and ui_state.road_name_toggle:
       self._safe("road_name", self._road_name.update)
 
+  def _draw_road_name(self, rect: rl.Rectangle) -> None:
+    """LOCAL PATCH (2026-12-22): between the speed limit sign (right of MAX) and the current speed number"""
+    from openpilot.selfdrive.ui.onroad.hud_renderer import UI_CONFIG, FONT_SIZES
+    from openpilot.selfdrive.ui.sunnypilot.onroad.speed_limit_sign import W as SIGN_W, GAP as SIGN_GAP
+    x0 = rect.x + 60 + UI_CONFIG.set_speed_width_imperial + SIGN_GAP + SIGN_W + 24
+    if ui_state.hide_v_ego_ui:
+      x1 = rect.x + rect.width / 2 + 200   # speed hidden: may run past the middle
+    else:
+      sw = measure_text_cached(self._font_bold, str(round(self.speed)), FONT_SIZES.current_speed).x
+      x1 = rect.x + rect.width / 2 - max(sw, 190) / 2 - 30
+    self._road_source.render(x0, x1, rect.y + 45 + 100)
+
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:
     if not ui_state.hide_v_ego_ui:
       super()._draw_current_speed(rect)
@@ -101,7 +114,7 @@ class HudRendererSP(HudRenderer):
 
     self.developer_ui.render(rect)
 
-    if self._road_name and ui_state.road_name_toggle:
+    if self._road_name and ui_state.road_name_toggle and not (self._road_source and self._road_source.visible):
       self._safe("road_name", lambda: self._road_name.render(rect))
     if self._turn_signals and (ui_state.turn_signals or ui_state.blindspot):
       self._safe("turn_signals", lambda: self._turn_signals.render(rect))
@@ -113,10 +126,8 @@ class HudRendererSP(HudRenderer):
     by = rect.y + 45 + 204 + 22
     if self._speed_limit and getattr(self._speed_limit, "tag_visible", False):
       by = rect.y + 45 + 204 + 12 + 52 + 16      # below the speed limit sign's DRIVING tag
-    if self._road_source and self._road_source.source in ("recorded", "map"):
-      y_src = by
-      self._safe("road_source", lambda: self._road_source.render(rect, y_src))
-      by += 58 + 14
+    if self._road_source and self._road_source.visible:   # 2026-12-22: road name + recorded dot, top, left of the speed
+      self._safe("road_source", lambda: self._draw_road_name(rect))
     if self._turn and self._turn.visible:
       y_turn = by
       self._safe("turn_speed", lambda: self._turn.render(rect.x + 60, y_turn))

@@ -1,37 +1,54 @@
 """
 LOCAL PATCH (sickopilot, 2026-12-04): driving-screen indicator of where curve speed knowledge comes from.
+2026-12-22 (Matt): now the name of the road you're on, at the top between the speed limit sign and the speed, with a
+small dot after it: green = recorded road (bends learned from your own drives), red = not recorded yet (map lines
+only). No road match / no GPS / feature off: the name alone. No road name from the map: hidden.
 
-Reads /dev/shm/sp_road_source (written by the planner's map_curve controller, see map_curve.publish_source), shown
-whether cruise is engaged or not (2026-12-08, Matt: just "am I on a recorded road or on map data"):
-  recorded -> green  "RECORDED ROAD"  (bends learned from your own drives)
-  map      -> blue   "MAP"            (OpenStreetMap road lines only)
-  off / missing (no GPS fix, no road match, feature off) -> hidden
-Drawn as a small pill under the MAX speed box.
+Recorded/map comes from /dev/shm/sp_road_source (written by the planner's map_curve controller, see
+map_curve.publish_source); the name from liveMapDataSP.roadName.
 """
 import os
 import time
 
 import pyray as rl
 
+from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 
 SOURCE_FILE = os.getenv("SP_ROAD_SOURCE_FILE", "/dev/shm/sp_road_source")
-STYLE = {
-  "recorded": ("RECORDED ROAD", rl.Color(40, 190, 95, 255)),
-  "map": ("MAP", rl.Color(60, 140, 255, 255)),
+DOT_COLOR = {
+  "recorded": rl.Color(40, 200, 95, 255),
+  "map": rl.Color(235, 60, 50, 255),
 }
-FONT = 40
-H = 58
+FONT_MAX = 50
+FONT_MIN = 36
+H = 70
+DOT_R = 12
+PAD = 24
+
+
+def pretty_name(name: str) -> str:
+  """'NY 66;CR 9' -> 'NY 66 / CR 9'"""
+  parts = [p.strip() for p in (name or "").split(";") if p.strip()]
+  return " / ".join(dict.fromkeys(parts))
 
 
 class RoadSourceIndicator:
   def __init__(self):
     self.font = gui_app.font(FontWeight.SEMI_BOLD)
     self.source = "off"
+    self.road_name = ""
     self._last_read = 0.0
 
+  @property
+  def visible(self) -> bool:
+    return bool(self.road_name)
+
   def update(self):
+    sm = ui_state.sm
+    if sm.updated["liveMapDataSP"]:
+      self.road_name = pretty_name(sm["liveMapDataSP"].roadName)
     now = time.monotonic()
     if now - self._last_read < 0.5:
       return
@@ -42,19 +59,33 @@ class RoadSourceIndicator:
     except OSError:
       self.source = "off"
 
-  def render(self, rect: rl.Rectangle, y=None):
-    style = STYLE.get(self.source)
-    if style is None:
+  def _fit(self, text: str, max_w: float):
+    """largest font from FONT_MAX down to FONT_MIN that fits, then '...' at FONT_MIN"""
+    for fs in range(FONT_MAX, FONT_MIN - 1, -2):
+      sz = measure_text_cached(self.font, text, fs)
+      if sz.x <= max_w:
+        return text, fs, sz
+    fs = FONT_MIN
+    while len(text) > 3:
+      text = text[:-1].rstrip()
+      sz = measure_text_cached(self.font, text + "...", fs)
+      if sz.x <= max_w:
+        return text + "...", fs, sz
+    return text, fs, measure_text_cached(self.font, text, fs)
+
+  def render(self, x0: float, x1: float, cy: float):
+    """centred in [x0, x1] (left: speed limit sign, right: current speed), vertically centred on cy"""
+    if not self.road_name or x1 - x0 < 150:
       return
-    text, color = style
-    sz = measure_text_cached(self.font, text, FONT)
-    dot = 14
-    w = sz.x + dot * 2 + 44
-    x = rect.x + 60
-    if y is None:
-      y = rect.y + 45 + 204 + 22        # under the MAX box (see HudRenderer._draw_set_speed)
-    r = rl.Rectangle(x, y, w, H)
-    rl.draw_rectangle_rounded(r, 0.5, 10, rl.Color(0, 0, 0, 150))
-    rl.draw_rectangle_rounded_lines_ex(r, 0.5, 10, 3, rl.Color(color.r, color.g, color.b, 200))
-    rl.draw_circle(int(x + 22 + dot), int(y + H / 2), dot, color)
-    rl.draw_text_ex(self.font, text, rl.Vector2(x + 22 + dot * 2 + 12, y + H / 2 - sz.y / 2), FONT, 0, rl.Color(255, 255, 255, 230))
+    color = DOT_COLOR.get(self.source)
+    dot_w = (DOT_R * 2 + 16) if color is not None else 0
+    text, fs, sz = self._fit(self.road_name, x1 - x0 - 2 * PAD - dot_w)
+    w = sz.x + 2 * PAD + dot_w
+    x = x0 + (x1 - x0 - w) / 2
+    y = cy - H / 2
+    rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, H), 0.5, 10, rl.Color(0, 0, 0, 150))
+    rl.draw_text_ex(self.font, text, rl.Vector2(x + PAD, cy - sz.y / 2), fs, 0, rl.Color(255, 255, 255, 235))
+    if color is not None:
+      cx = int(x + PAD + sz.x + 16 + DOT_R)
+      rl.draw_circle(cx, int(cy), DOT_R + 2, rl.Color(0, 0, 0, 200))
+      rl.draw_circle(cx, int(cy), DOT_R, color)

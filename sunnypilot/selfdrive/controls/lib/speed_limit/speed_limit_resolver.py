@@ -6,6 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 """
 import os
 import time
+from collections import deque
 
 import cereal.messaging as messaging
 from cereal import custom
@@ -30,6 +31,19 @@ GPS_MAX_AGE_S = 2.0
 GPS_MAX_ACC_M = 25.0
 GPS_SETTLE_S = 5.0     # after (re)gaining a fix the map daemon still reports the old road for a few seconds
 CAR_SIGN_GAP_S = 3.0   # camera blank this long, then a reading (even the same number) = a newly seen sign
+# LOCAL PATCH (sickopilot, 2026-12-22, Matt: "it keeps putting me to 45 where the limit is 55, even though the car's
+# camera sees 55"): on the SAME named road, a map limit LOWER than the sign the camera is showing waits for the camera
+# to read it. Drives ba..113: of 31 such map drops, 16 were later confirmed by a sign (often 0.5-5 km after the map's
+# zone began: Best Road 4.9 km, Rt 66 Chatham 1.1 km) and 15 never were (I-787, NY 7, I-90, Columbia Tpk). After a
+# turn (heading change > TURN_DEG within TURN_WINDOW_S, slower than TURN_MAX_V at some point) the camera may still
+# show the previous road's sign, so the map wins at once as before. Unnamed map roads (ramps) keep the old behaviour. A lower limit AHEAD is not pre-ramped for
+# either while the camera shows a higher sign. File FLAG_DIR/map_lower_first = old behaviour.
+CAM_CONFIRM_LOWER = not os.path.exists(os.path.join(os.getenv("SP_FLAG_DIR", "/data/panda_fw"), "map_lower_first"))
+CAM_CONFIRM_MARGIN = 0.9   # m/s (2 mph): the camera's sign must be at least this much above the map's limit
+CAM_CONFIRM_MAX_DROP = 10.5 * CV.MPH_TO_MS   # bigger drops (55 -> 30 village, 55 -> 15 roundabout) apply as before
+TURN_DEG = 60.
+TURN_WINDOW_S = 12.
+TURN_MAX_V = 25. * CV.MPH_TO_MS   # junction turns are slow; a 60 deg bend at speed is the same road
 
 
 def gps_fix_ok(sm: messaging.SubMaster, service: str) -> bool:
@@ -88,6 +102,9 @@ class SpeedLimitResolver:
     self._seen = {SpeedLimitSource.car: 0., SpeedLimitSource.map: 0.}
     self._latest = SpeedLimitSource.none
     self._car_blank_frames = 0
+    self._map_held = False
+    self._hdg = deque(maxlen=int(TURN_WINDOW_S) + 1)   # GPS bearing once a second
+    self._road_named = False
     for source in ALL_SOURCES:
       self._reset_limit_sources(source)
 
@@ -169,6 +186,8 @@ class SpeedLimitResolver:
 
     speed_limit = map_data.speedLimit if map_data.speedLimitValid else 0.
     next_speed_limit = map_data.speedLimitAhead if map_data.speedLimitAheadValid else 0.
+    name = getattr(map_data, "roadName", "")
+    self._road_named = isinstance(name, str) and name.strip() != ""
 
     self._calculate_map_data_limits(sm, speed_limit, next_speed_limit)
 
@@ -188,7 +207,33 @@ class SpeedLimitResolver:
     # (when 1 m/s^2 from v_ego to the raw limit would just make it), which also moved the on-screen sign early.
     # 2026-12-14: higher limits too (limit_speed ramps both ways, 5 s before to 5 s after the sign)
     if next_speed_limit > 0. and abs(next_speed_limit - speed_limit) > 0.3:
-      self.ahead_limit, self.ahead_dist = next_speed_limit, distance_to_speed_limit_ahead
+      if not (next_speed_limit < speed_limit and self._camera_should_confirm(next_speed_limit)):
+        self.ahead_limit, self.ahead_dist = next_speed_limit, distance_to_speed_limit_ahead
+
+  def _track_heading(self, sm: messaging.SubMaster) -> None:
+    if self.frame % int(1. / DT_MDL) != 0:
+      return
+    try:
+      g = sm[self._gps_location_service]
+      b, v = g.bearingDeg, g.speed
+      if isinstance(b, float) and isinstance(v, float) and v > 1. and g.hasFix:
+        self._hdg.append((b, v))
+    except Exception:
+      pass
+
+  def _turned_recently(self) -> bool:
+    if len(self._hdg) < 2:
+      return False
+    last = self._hdg[-1][0]
+    return min(v for _, v in self._hdg) < TURN_MAX_V and \
+      any(abs((last - b + 180.) % 360. - 180.) > TURN_DEG for b, _ in self._hdg)
+
+  def _camera_should_confirm(self, map_limit: float) -> bool:
+    """LOCAL PATCH (2026-12-22): a map limit this low on the road we're on waits for the camera to read it"""
+    car = self.limit_solutions.get(SpeedLimitSource.car, 0.)
+    return (CAM_CONFIRM_LOWER and self.policy in (Policy.car_state_priority, Policy.map_data_priority)
+            and map_limit + CAM_CONFIRM_MARGIN < car <= map_limit + CAM_CONFIRM_MAX_DROP and self._road_named
+            and not self._turned_recently())
 
   def _get_source_solution_according_to_policy(self) -> custom.LongitudinalPlanSP.SpeedLimit.Source:
     sources_for_policy = self._policy_to_sources_map[self.policy]
@@ -221,11 +266,21 @@ class SpeedLimitResolver:
       self._car_blank_frames = 0
     else:
       self._car_blank_frames += 1
+    if self._map_held and self._turned_recently():   # turned onto another road: the map's limit applies
+      self._map_held = False
+      if self.limit_solutions[SpeedLimitSource.map] > 0.:
+        self._latest = SpeedLimitSource.map
     for s in reversed(preference):   # preferred source processed last so it wins ties
       v = self.limit_solutions[s]
       if v > 0. and abs(v - self._seen[s]) > 0.1:
         self._seen[s] = v
-        self._latest = s
+        if s == SpeedLimitSource.map and self._camera_should_confirm(v):
+          self._map_held = True                     # lower map limit on the same road: the camera's sign stays
+          self._latest = SpeedLimitSource.car
+        else:
+          if s == SpeedLimitSource.map or v <= self._seen[SpeedLimitSource.map] + CAM_CONFIRM_MARGIN:
+            self._map_held = False
+          self._latest = s
     if self._latest in preference and self.limit_solutions[self._latest] > 0.:
       return self._latest
     for s in preference:
@@ -235,6 +290,7 @@ class SpeedLimitResolver:
 
   def _resolve_limit_sources(self, sm: messaging.SubMaster) -> tuple[float, float, custom.LongitudinalPlanSP.SpeedLimit.Source]:
     """Get limit solutions from each data source"""
+    self._track_heading(sm)
     self._get_from_car_state(sm)
     self._get_from_map_data(sm)
 

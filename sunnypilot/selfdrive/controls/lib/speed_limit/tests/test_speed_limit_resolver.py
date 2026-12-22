@@ -238,3 +238,56 @@ def test_lower_limit_ahead_is_reported_not_switched(mocker: MockerFixture):
   resolver.update(22.3, sm)
   assert resolver.ahead_limit == 0.
 
+
+
+def test_lower_map_limit_on_same_road_waits_for_the_camera(mocker: MockerFixture, monkeypatch):
+  """2026-12-22 (Matt): the map says 45 where the sign (and the car's camera) say 55 - keep 55 until the camera reads
+  a lower sign; after a junction turn the map wins at once (the camera may still show the old road's sign)."""
+  monkeypatch.setattr(resolver_mod, "CAM_CONFIRM_LOWER", True)
+  resolver = SpeedLimitResolver()
+  resolver.policy = Policy.map_data_priority
+  sm = setup_sm_mock(mocker)
+  car, mp, gps = sm['carStateSP'], sm['liveMapDataSP'], sm['gpsLocation']
+  mp.roadName = "Whitechurch Road"
+  gps.bearingDeg, gps.speed = 90., 24.
+
+  def step(car_v, map_v, ahead=0., n=1):
+    car.speedLimit, mp.speedLimit = car_v, map_v
+    mp.speedLimitAhead, mp.speedLimitAheadValid, mp.speedLimitAheadDistance = ahead, ahead > 0, 150.
+    for _ in range(n):
+      sm.logMonoTime = {'gpsLocation': int(time.monotonic() * 1e9), 'liveMapDataSP': int(time.monotonic() * 1e9)}
+      resolver.update(float(gps.speed), sm)
+    return round(resolver.speed_limit, 1), resolver.source
+
+  assert step(24.6, 24.6, n=40) == (24.6, SpeedLimitSource.map)
+  step(24.6, 24.6, ahead=20.1)
+  assert resolver.ahead_limit == 0.                       # camera shows 55: no coast-down for the map's 45 ahead
+  assert step(24.6, 20.1, n=100) == (24.6, SpeedLimitSource.car)   # map 45, camera 55, same road: 55
+  assert step(24.6, 20.1, n=40) == (24.6, SpeedLimitSource.car)    # gentle bend at speed is not a turn
+  gps.bearingDeg = 140.
+  assert step(24.6, 20.1, n=40) == (24.6, SpeedLimitSource.car)
+  assert step(20.1, 20.1) == (20.1, SpeedLimitSource.car)  # camera reads the 45 sign: 45
+  # higher map limit is not held back (the camera can hang on to an old low sign)
+  assert step(20.1, 24.6)[0] == 24.6
+  # junction turn (slow, 90 deg) onto a 35 road while the camera still shows 55: the map wins
+  assert step(24.6, 24.6, n=40)[0] == 24.6
+  gps.speed = 6.
+  gps.bearingDeg = 230.
+  step(24.6, 24.6, n=20)
+  gps.speed = 15.
+  assert step(24.6, 15.6) == (15.6, SpeedLimitSource.map)
+
+
+def test_lower_map_limit_on_unnamed_road_still_wins(mocker: MockerFixture, monkeypatch):
+  """exit ramps are unnamed in the map: the ramp's lower limit applies as before"""
+  monkeypatch.setattr(resolver_mod, "CAM_CONFIRM_LOWER", True)
+  resolver = SpeedLimitResolver()
+  resolver.policy = Policy.map_data_priority
+  sm = setup_sm_mock(mocker)
+  car, mp, gps = sm['carStateSP'], sm['liveMapDataSP'], sm['gpsLocation']
+  mp.roadName, gps.bearingDeg, gps.speed = "", 90., 24.
+  for car_v, map_v in ((24.6, 24.6), (24.6, 13.4)):
+    car.speedLimit, mp.speedLimit = car_v, map_v
+    sm.logMonoTime = {'gpsLocation': int(time.monotonic() * 1e9), 'liveMapDataSP': int(time.monotonic() * 1e9)}
+    resolver.update(24., sm)
+  assert (round(resolver.speed_limit, 1), resolver.source) == (13.4, SpeedLimitSource.map)

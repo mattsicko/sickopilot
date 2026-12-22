@@ -215,6 +215,12 @@ MIDTURN_MAX = float(os.getenv("MC_MIDTURN_MAX", "1.0"))
 MIDTURN_EMERG = float(os.getenv("MC_MIDTURN_EMERG", "2.0"))
 # coasting into a bend: lift off only as much as needed (coasting harder than needed had the car crawl to the bend)
 COAST_EXACT = os.getenv("MC_COAST_EXACT", "1") == "1"
+# LOCAL PATCH (2026-12-22, drives 10c/10d near Amsterdam: hard braking 50 -> 29 mph on straight roads): a map-only
+# bend close ahead that the camera does not see at all is not the road being driven (a zig-zag map line read as a sharp
+# short bend; for a GPS fix the map path took another leg at a junction). Within CAM_VETO_T s, where the map asks for a
+# bend more than 1/CAM_VETO_RATIO times sharper than the camera sees, the camera's reading decides there.
+CAM_VETO_T = float(os.getenv("MC_CAM_VETO_T", "4.5"))
+CAM_VETO_RATIO = float(os.getenv("MC_CAM_VETO_RATIO", "0.3"))
 MAP_CORR_DECEL = float(os.getenv("MC_MAP_CORR_DECEL", "0.0"))   # m/s^2 late correction allowed if the bend is sharp
 MAP_CAM_T = float(os.getenv("MC_MAP_CAM_T", "2.0"))             # s: camera decides this close on map-only bends
 # stock SCC-Vision joining on map-only bends: its predicted lateral accel spikes 2-3x close in (drive cb: 4.4 on a bend
@@ -664,6 +670,14 @@ class MapCurve:
       v_cam = np.where(sure, np.maximum(v_cam, v_sharp[near] * MEM_NEAR_FLOOR), v_cam)
       v_allow[near] = np.minimum(v_gentle[near], v_cam)      # camera decides within (or below) the range
     v_allow = self._cam_blend(v_allow, v_gentle, cap_pts, v2, d, v_ego, cam_d, cam_k)
+    if CAM_VETO_T > 0.0 and len(cam_d):
+      vz = ~mem & (d < v_ego * CAM_VETO_T) & (d <= cam_d[-1])
+      if vz.any():
+        k_cam_v = np.interp(d[vz], cam_d, cam_k)
+        gross = k_cam_v < CAM_VETO_RATIO * k_gentle[vz]
+        if gross.any():
+          idx = np.flatnonzero(vz)[gross]
+          v_allow[idx] = np.maximum(v_allow[idx], curve_speed(k_cam_v[gross], 0.0, cap_pts[idx]))
     # camera's own near-range points (curves the map may lack) and the curvature being driven now
     cn = cam_t <= NEAR_T
     v_cam_pts = cam_speed(cn, cam_k_b[cn]) if cn.any() else np.array([V_CRUISE_UNSET])
