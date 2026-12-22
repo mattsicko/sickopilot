@@ -124,7 +124,7 @@ CAM_BLEND_T = float(os.getenv("MC_CAM_BLEND_T", "4.0"))
 CAM_BLEND_DOWN = os.getenv("MC_CAM_BLEND_DOWN", "1") == "1"
 STAY_DECEL = 0.05                         # m/s^2: keep braking only while at least this much is still needed (2026-12-04)
 BRAKE_HORIZON_T = 8.0                     # s: bends farther than this + a PLAN_DECEL stop never ask for braking (2026-12-04)
-START_DECEL = float(os.getenv("MC_START_DECEL", "0.4"))                         # m/s^2 needed before we start acting (0.6 -> 0.4 2026-12-15: start gentler, earlier)
+START_DECEL = float(os.getenv("MC_START_DECEL", "0.55"))                        # m/s^2 needed before we start acting (0.6 -> 0.4 2026-12-15 -> 0.55 2026-12-22: 0.4 crawled 8 s+)
 # camera mid range (NEAR_T..MID_T s): it sees bends gentler the further out they are, so scale it up (as curve_learned)
 MID_T = 4.0
 ANTICIPATE_T = [0.0, 2.0, 4.0]
@@ -144,7 +144,13 @@ MEM_PLAN_SHARP = os.getenv("MC_MEM_PLAN_SHARP", "1") == "1"     # recorded road:
 # turn to drop some speed whenever possible"): once a bend ahead needs >= COAST_START m/s^2 of slowing and is within
 # COAST_T_MAX s, lift off (the car's own coasting decel, a_coast from the planner incl. slope) - gentle brakes only
 # for whatever coasting can't do; firmer needs still start braking at START_DECEL, jerk limited, as before.
-COAST_START = float(os.getenv("MC_COAST_START", "0.30"))
+COAST_START = float(os.getenv("MC_COAST_START", "0.45"))  # 0.30 -> 0.45 2026-12-22 (with START_DECEL 0.4 -> 0.55)
+# LOCAL PATCH (2026-12-22, Matt: "still slowing down much earlier than it needs to"): drives 109-113 eased off at
+# 0.2-0.4 m/s^2 for 8-18 s before bends. Where the bend that asks for the slowing is RECORDED (measured, no late
+# camera correction) start later and firmer; map-only bends keep a gentler start (the camera often finds them
+# sharper than the map, and a late start leaves that correction inside the bend).
+START_DECEL_REC = float(os.getenv("MC_START_DECEL_REC", "0.7"))   # < 0: same as START_DECEL
+COAST_START_REC = float(os.getenv("MC_COAST_START_REC", "0.55"))   # < 0: same as COAST_START
 COAST_T_MAX = float(os.getenv("MC_COAST_T_MAX", "6.0"))   # Matt: 10 s before the turn is excessive
 A_COAST_DEFAULT = -0.35
 MEM_NEAR_FLOOR = float(os.getenv("MC_MEM_NEAR_FLOOR", "0.95"))
@@ -753,9 +759,13 @@ class MapCurve:
 
     holding = False
     a_c = float(np.clip(self.a_coast, -0.6, -0.15))
-    coast_ok = (a_need < -COAST_START and lim.get("plan_d", 1e9) <= max(v_ego, 1.0) * COAST_T_MAX) or \
-               (self.coasting and a_need < -0.5 * COAST_START)
-    if a_need < -START_DECEL or (self.braking and a_need < -STAY_DECEL):
+    rec_pt = bool(in_reach.any() and mem[int(np.flatnonzero(in_reach)[np.argmin(a_need_pts[in_reach])])]) and \
+      self.limiter in ("plan", "lead")
+    start_th = START_DECEL_REC if (rec_pt and START_DECEL_REC >= 0.0) else START_DECEL
+    coast_th = COAST_START_REC if (rec_pt and COAST_START_REC >= 0.0) else COAST_START
+    coast_ok = (a_need < -coast_th and lim.get("plan_d", 1e9) <= max(v_ego, 1.0) * COAST_T_MAX) or \
+               (self.coasting and a_need < -0.5 * coast_th)
+    if a_need < -start_th or (self.braking and a_need < -STAY_DECEL):
       self.braking, self.exiting, self.coasting = True, False, False
       target_a = max(a_need, A_MIN)
     elif self.braking or self.exiting:
