@@ -5,6 +5,7 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
+import os
 import time
 
 import numpy as np
@@ -30,6 +31,14 @@ LongitudinalPlanSource = custom.LongitudinalPlanSP.LongitudinalPlanSource
 
 LEAD_SEED_MIN_M = 50.0   # m  } car ahead within max(these): curve/limit targets can't seed a softer MPC start
 LEAD_SEED_T = 4.0        # s  }
+
+
+STOCK_EMERG_DV = float(os.getenv("SP_STOCK_EMERG_DV", "4.5"))   # m/s: stock vision cut this big = emergency, not capped
+try:
+  from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.map_curve import MIDTURN_ALAT as MC_MIDTURN_ALAT, \
+    MIDTURN_MAX as MC_MIDTURN_MAX
+except Exception:   # map_curve missing: the cap is never reached (only used when map_curve runs)
+  MC_MIDTURN_ALAT, MC_MIDTURN_MAX = 1.2, 1.0
 
 
 class LongitudinalPlannerSP:
@@ -125,6 +134,11 @@ class LongitudinalPlannerSP:
             else (V_CRUISE_UNSET, a_ego)
           if not (self.map_curve.with_stock and vision_v < mc_v):  # camera sees more curve than the map: stock may brake too
             vision_v, vision_a = mc_v, mc_a
+          elif abs(measured_curvature(sm, v_ego)) * v_ego ** 2 > MC_MIDTURN_ALAT and vision_v > v_ego - STOCK_EMERG_DV:
+            # LOCAL PATCH (2026-12-22, Matt: no braking inside turns; drive 111 8.4 km recorded S-bend: stock braked
+            # -1.4 in the bend, sim -> -0.85 with this): while cornering, stock joining in gets map_curve's mid-turn
+            # cap (MIDTURN_MAX) unless it wants more than STOCK_EMERG_DV (~10 mph) off right away
+            vision_v, vision_a = max(vision_v, v_ego - MC_MIDTURN_MAX), max(vision_a, -MC_MIDTURN_MAX)
           map_v, map_a = V_CRUISE_UNSET, a_ego
         self._map_curve_log(v_ego)
         self.map_curve.publish_source()
