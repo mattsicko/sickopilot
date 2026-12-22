@@ -99,7 +99,7 @@ class HudRendererSP(HudRenderer):
     else:
       sw = measure_text_cached(self._font_bold, str(round(self.speed)), FONT_SIZES.current_speed).x
       x1 = rect.x + rect.width / 2 - max(sw, 190) / 2 - 30
-    self._road_source.render(x0, x1, rect.y + 45 + 100)
+    self._road_source.render(x0, x1, rect.y + 45 + 65)
 
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:
     if not ui_state.hide_v_ego_ui:
