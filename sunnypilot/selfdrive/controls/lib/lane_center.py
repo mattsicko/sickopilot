@@ -5,26 +5,35 @@ Drive logs (RAV4, CD210 model) show the car drifting slowly about +/-15 cm aroun
 fixed offset: the model's planned line meanders. This adds a small curvature bias that nudges the plan toward the
 lane centre:  d_kappa = -GAIN * 2 * (centre_y - plan_y) / L^2   (pure-pursuit difference at L = 1.5 s ahead)
 
-Only when it is clearly safe to: both lane lines confident, normal lane width, nearly straight road, no lane change,
-no blinker, no recent driver steering, > 34 mph. Deadband 5 cm, low-pass filtered, faded in/out, and capped at a
-lateral accel of 0.12 m/s^2, so it can never steer hard. Enabled by FLAG_DIR/lane_center (Matt Menu > Steering).
+Only when it is clearly safe to: both lane lines confident, normal lane width, no lane change, no blinker, no recent
+driver steering. Deadband 5 cm, low-pass filtered, faded in/out, and capped, so it can never steer hard. Enabled by
+FLAG_DIR/lane_center (Matt Menu > Steering).
+
+2026-12-22 (Matt: "it drifts to one side of the lane, it should stay pretty centred all the time"): 36 drives
+(444 engaged min) - no fixed offset (mean +1 cm), wander median 12 cm, but in curves the car was > 30 cm off
+centre 16-22% of the time (straights 5%); the longest drifts were narrow (3.0 m) rural lanes at 35-50 mph in
+bends, 45-60 cm toward the shoulder, and the model's own plan was just as far off (steering follows the plan
+fine; the model chooses the line). v2: works in curves (full up to 1.5 m/s^2 of cornering, none above 2.5) and
+from 20 mph, twice the gain, cap 0.25 m/s^2 (was 0.12). Logs cloudlog 'lane_center' once a second.
 """
 import os
 
 import numpy as np
 
+from openpilot.common.swaglog import cloudlog
+
 FLAG_DIR = os.getenv("SP_FLAG_DIR", "/data/panda_fw")
 FLAG = os.path.join(FLAG_DIR, "lane_center")
 
 DT = 0.01                  # controlsd rate
-MIN_V = 15.0               # m/s (~34 mph)
+MIN_V = float(os.getenv("LC_MIN_V", "9.0"))   # m/s (~20 mph; was 15 = 34 mph)
 LOOKAHEAD_T, MIN_LOOKAHEAD = 1.5, 20.0
-GAIN = 0.4
+GAIN = float(os.getenv("LC_GAIN", "0.8"))   # was 0.4
 DEADBAND = 0.05            # m
-MAX_LAT_ACCEL = 0.12       # m/s^2 cap on the correction
+MAX_LAT_ACCEL = float(os.getenv("LC_MAX_LAT", "0.25"))   # m/s^2 cap on the correction (was 0.12)
 MIN_PROB = 0.7
 LANE_W = (2.6, 4.6)        # m
-STRAIGHT_LAT_ACCEL = (0.4, 0.8)   # full effect below 0.4 m/s^2 of road curvature, none above 0.8
+STRAIGHT_LAT_ACCEL = (1.5, 2.5)   # full effect below 1.5 m/s^2 of cornering, none above 2.5 (was 0.4, 0.8: straights only)
 FILTER_T = 0.8             # s
 FADE_T = 1.0               # s
 PRESS_HOLDOFF = 2.0        # s after the driver steers
@@ -76,4 +85,10 @@ class LaneCenter:
     self._fade = min(1.0, self._fade + DT / FADE_T) if ok else max(0.0, self._fade - DT / FADE_T * 2)
     self._filt += (target - self._filt) * (DT / FILTER_T)
     self.correction = self._filt * self._fade
+    if self.enabled and self._frame % 100 == 0:
+      try:
+        cloudlog.event("lane_center", error=round(float(self.error), 3), lat=round(float(self.correction * v * v), 3),
+                       active=bool(ok), fade=round(float(self._fade), 2))
+      except Exception:
+        pass
     return self.correction if self.enabled else 0.0
