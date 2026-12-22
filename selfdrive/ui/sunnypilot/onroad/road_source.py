@@ -104,8 +104,8 @@ class RoadSourceIndicator:
     for ln, sz in zip(lines, sizes):
       rl.draw_text_ex(self.font, ln, rl.Vector2(x + PAD, ty + (line_h - sz.y) / 2), fs, 0, rl.Color(255, 255, 255, 235))
       ty += line_h
-    if color is not None:   # next to the first line
-      cx = int(x + PAD + sizes[0].x + 16 + DOT_R)
+    if color is not None:   # top right corner of the box, level with the first line (Matt, 2026-12-22)
+      cx = int(x + w - PAD - DOT_R)
       cy = int(y_top + (h - line_h * len(lines)) / 2 + line_h / 2)
       rl.draw_circle(cx, cy, DOT_R + 2, rl.Color(0, 0, 0, 200))
       rl.draw_circle(cx, cy, DOT_R, color)
